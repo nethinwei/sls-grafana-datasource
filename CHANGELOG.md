@@ -1,5 +1,12 @@
 # Changelog
 
+# v0.3.0 (2026-12-08)
+
+- 修复：级别字段是从 JSON 展开的字段时（如 `content_level`，SLS 索引里是 `content.level`），日志量按级别统计的 SQL 用了 Grafana 里的字段名，SLS 报 `Column 'content_level' cannot be resolved`。现在按 logstore 的字段目录换成 SLS 字段名。
+- 修复：日志里同时有真实字段（如 `content_level`）和同名的 JSON 展开字段时，展开字段在日志中叫 `content_level_extracted`，字段目录里却没有这个名字，筛选和日志量用不了它。现在字段目录与展开规则命名一致。
+- 新增配置「Incomplete-result retry」（`jsonData.limits.incompleteRetrySeconds`）：SLS 返回不完整结果时，看板、Explore 和 API 查询的最长重试时间，默认 5 秒，最多 60 秒。告警查询不变（最多 30 秒）。
+- 字段目录按名字查找改为二分查找。
+
 # v0.2.0 (2026-11-26)
 
 - 新增认证方式 **ECS RAM 角色**（`jsonData.authType: ecsRamRole`、`jsonData.ramRoleName`）：Grafana 部署在阿里云 ECS 上时，使用实例绑定的 RAM 角色访问 SLS，临时凭据从 ECS 元数据服务获取、过期前由 SDK 自动刷新，不需要保存 AccessKey。默认仍是 AccessKey，已有数据源不受影响。

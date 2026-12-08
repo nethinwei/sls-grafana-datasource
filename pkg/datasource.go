@@ -268,10 +268,7 @@ func (ds *datasource) learnedFields(logstore string) learnedFields {
 // execute sends the query with GetLogsV3. Whether it is SQL is decided by SLS (meta.hasSQL), not by
 // looking for "|" in the text: SPL also uses pipes but returns log rows.
 func (ds *datasource) execute(ctx context.Context, logstore, query string, m *queryModel, tr backend.TimeRange, fromAlert bool) (*data.Frame, error) {
-	budget := completeRetryDashboard
-	if fromAlert {
-		budget = completeRetryAlert
-	}
+	budget := ds.retryBudget(fromAlert)
 	req := &sls.GetLogRequest{
 		From:       tr.From.Unix(),
 		FromNsPart: int32(tr.From.Nanosecond()),
@@ -364,6 +361,17 @@ var (
 	completeFirstWait      = 100 * time.Millisecond
 	completeMaxWait        = 2 * time.Second
 )
+
+// retryBudget is how long a query keeps asking SLS for complete results.
+func (ds *datasource) retryBudget(fromAlert bool) time.Duration {
+	if fromAlert {
+		return completeRetryAlert
+	}
+	if s := ds.cfg.Limits.IncompleteRetrySeconds; s > 0 {
+		return time.Duration(s) * time.Second
+	}
+	return completeRetryDashboard
+}
 
 func incomplete(m sls.GetLogsV3ResponseMeta) bool {
 	return m.Progress != "" && m.Progress != "Complete"

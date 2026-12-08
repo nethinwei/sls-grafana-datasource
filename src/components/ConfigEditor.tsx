@@ -26,7 +26,7 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
     const line = { ...logs.line, ...patch };
     setLogs({ line: line.fields?.length || line.exclude?.length || line.rest === false ? line : undefined });
   };
-  const setLimit = (key: 'maxWideCells' | 'maxFlattenedFields', value: string) => {
+  const setLimit = (key: 'maxWideCells' | 'maxFlattenedFields' | 'incompleteRetrySeconds', value: string) => {
     const n = Number(value);
     const limits = { ...jsonData.limits, [key]: value && n > 0 ? Math.floor(n) : undefined };
     setJson({ limits: Object.values(limits).some((v) => v !== undefined) ? limits : undefined });
@@ -180,6 +180,20 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
           placeholder="200"
           value={jsonData.limits?.maxFlattenedFields ?? ''}
           onChange={(e) => setLimit('maxFlattenedFields', e.currentTarget.value)}
+        />
+      </Field>
+      <Field
+        label="Incomplete-result retry (seconds)"
+        description="How long a dashboard, Explore or API query keeps asking SLS while it reports incomplete results (heavy queries over large time ranges). Past it, the partial result comes with a warning. Alerts always wait up to 30 seconds. At most 60."
+      >
+        <Input
+          type="number"
+          width={20}
+          min={1}
+          max={60}
+          placeholder="5"
+          value={jsonData.limits?.incompleteRetrySeconds ?? ''}
+          onChange={(e) => setLimit('incompleteRetrySeconds', e.currentTarget.value)}
         />
       </Field>
 

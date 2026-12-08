@@ -67,7 +67,9 @@ describe('ConfigEditor authentication', () => {
     expect(screen.queryByText(/^AccessKey ID/)).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole('textbox', { name: /RAM role name/ }), { target: { value: ' role-a ' } });
     expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({ jsonData: { project: 'p1', logstore: 'ls1', authType: 'ecsRamRole', ramRoleName: 'role-a' } })
+      expect.objectContaining({
+        jsonData: { project: 'p1', logstore: 'ls1', authType: 'ecsRamRole', ramRoleName: 'role-a' },
+      })
     );
 
     fireEvent.click(screen.getByLabelText('AccessKey'));
@@ -138,6 +140,13 @@ describe('ConfigEditor logs', () => {
     rerender(<ConfigEditor options={opts} onOptionsChange={onChange} />);
     fireEvent.change(screen.getByPlaceholderText('200'), { target: { value: '' } });
     expect(lastJson(onChange).limits).toBeUndefined();
+  });
+
+  it('sets the incomplete-result retry', () => {
+    const onChange = jest.fn();
+    render(<ConfigEditor options={options()} onOptionsChange={onChange} />);
+    fireEvent.change(screen.getByPlaceholderText('5'), { target: { value: '20' } });
+    expect(lastJson(onChange).limits).toEqual({ incompleteRetrySeconds: 20 });
   });
 
   it('shows unknown rule types instead of failing', () => {

@@ -64,6 +64,8 @@ export interface SLSDataSourceOptions extends DataSourceJsonData {
     maxWideCells?: number;
     /** Distinct fields the json rule creates per result. Default 200. */
     maxFlattenedFields?: number;
+    /** Seconds a query other than an alert retries while SLS returns incomplete results. Default 5, at most 60. */
+    incompleteRetrySeconds?: number;
   };
 }
 
