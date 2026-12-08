@@ -31,6 +31,7 @@
 | AccessKey | 认证方式为 AccessKey 时填写，建议使用只授权了目标 logstore 的 RAM 用户 |
 | SQL time zone | SQL 返回的日期时间字符串（`timestamp` 列、`from_unixtime`、`date_format`）的时区，SLS 默认 UTC+8，所以默认 `Asia/Shanghai` |
 | Max wide-table cells / Max flattened fields | 单次查询结果的内存上限：SQL 转时间序列的单元格数（默认 600 万，超出时报错并提示减少维度），`json` 规则每次结果最多展开的字段数（默认 200，超出部分保留原 JSON 并提示） |
+| Incomplete-result retry | SLS 对大范围的重查询可能先返回不完整的结果（Incomplete）。看板、Explore 和 API 查询最多重试这么多秒（默认 5，最多 60），仍不完整时带警告返回部分结果；告警查询始终最多等 30 秒，不完整则报错 |
 | Logs | 日志的处理与展示：级别字段、时间字段、日志行字段、字段规则，见下文「日志处理」 |
 
 最小权限（授给 RAM 用户或 ECS 实例的 RAM 角色）：查询只需要 `log:GetLogStoreLogs`。以下权限可选：`log:GetLogStore`（健康检查）、`log:ListLogStores`（logstore 下拉列表）、`log:GetIndex`（字段目录：补全、字段提示、字段浏览与筛选，没有时从样本日志中归纳）、`log:GetLogStoreContextLogs`（日志上下文）、`log:GetLogStoreHistogram`（级别字段未开启统计时的日志量）。
@@ -126,7 +127,7 @@ datasources:
 | 点字段筛选 | Explore 的日志详情中点 ➕ / ➖：有索引的字段在检索语句中加入 `key: "value"` / `not key: "value"`，没有索引的字段和展开的嵌套字段追加 SPL `\| where`；再点一次移除。规则产生的其他字段（`extract`、`template` 等）只存在于 Grafana，不能筛选 |
 | 看板筛选 | 看板日志面板中点 ➕ / ➖ 会生成看板的 Filters 变量，作用于该数据源的所有查询（包括 SQL 面板）。筛选由后端按字段目录翻译：改过名的字段用 SLS 原名，有索引的字段用检索条件，没有索引的字段用 SPL `\| where`；`=~` / `!~` 用 `regexp_like`，整个值匹配（不转成检索通配符：模糊查询只采样 100 个词，也不支持数值字段）；数值比较只对 long、double 索引走检索，其余用 `cast(...)`。SQL 语句后面不能接 SPL，这类筛选会跳过并在面板上提示 |
 | 日志上下文 | 日志行菜单中的「Show context」：由 SLS 从同一来源读取前后的日志（GetContextLogs），不受当前查询条件限制 |
-| 级别 | 「Logs → Level field」（默认 `level`）用于级别着色和日志量 |
+| 级别 | 「Logs → Level field」（默认 `level`）用于级别着色和日志量。级别在展开的 JSON 里时填展开后的名字（如 `content_level`），日志量的 SQL 会自动换成 SLS 中的索引名（`content.level`） |
 | 字段补全与提示 | 查询编辑器按字段目录补全：显示 Grafana 中的字段名、插入 SLS 字段名，并标出能否检索、能否用于 SQL。检索没有索引的字段、在 SLS 语句里写 Grafana 字段名、SQL 用到没有统计的字段时，编辑器会给出提示 |
 | 字段浏览 | 查询编辑器的「Fields」按钮列出 logstore 的全部字段：类型、能否检索、能否用于 SQL、来自哪条规则；修改索引后可刷新 |
 

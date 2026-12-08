@@ -555,7 +555,11 @@ func (r jsonRule) describe(c *catalogBuilder) {
 		}
 		flat := sanitizeName(base) + "_" + sanitizeName(sub)
 		if _, own := c.fields[flat]; own {
-			continue
+			// Named as apply names it when a log has its own field of that name.
+			flat += "_extracted"
+			if _, taken := c.fields[flat]; taken {
+				continue
+			}
 		}
 		nf := *f
 		nf.Name, nf.Rule = flat, "json"

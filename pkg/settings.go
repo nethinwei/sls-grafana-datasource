@@ -42,11 +42,16 @@ type limits struct {
 	MaxWideCells int `json:"maxWideCells"`
 	// MaxFlattenedFields bounds the distinct fields the json rule creates per result.
 	MaxFlattenedFields int `json:"maxFlattenedFields"`
+	// IncompleteRetrySeconds is how long a query other than an alert keeps asking SLS while the
+	// results are incomplete (0: the default of 5 seconds; at most maxIncompleteRetrySeconds).
+	// Alerts always wait up to 30 seconds, as they must not evaluate partial data.
+	IncompleteRetrySeconds int `json:"incompleteRetrySeconds"`
 }
 
 const (
 	defaultMaxWideCells       = 6_000_000 // as plugin 2.x's maxPointsLimit
 	defaultMaxFlattenedFields = 200
+	maxIncompleteRetrySeconds = 60
 )
 
 // logsConfig is how log rows are processed and presented (jsonData.logs).
@@ -102,6 +107,9 @@ func loadSettings(s backend.DataSourceInstanceSettings) (*settings, error) {
 	}
 	if cfg.Limits.MaxFlattenedFields <= 0 {
 		cfg.Limits.MaxFlattenedFields = defaultMaxFlattenedFields
+	}
+	if cfg.Limits.IncompleteRetrySeconds < 0 || cfg.Limits.IncompleteRetrySeconds > maxIncompleteRetrySeconds {
+		return nil, fmt.Errorf("limits.incompleteRetrySeconds must be between 0 and %d", maxIncompleteRetrySeconds)
 	}
 	cfg.view = compileLogsView(cfg.Logs)
 	cfg.view.maxFlattened = cfg.Limits.MaxFlattenedFields

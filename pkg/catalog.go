@@ -33,18 +33,17 @@ type catalogField struct {
 }
 
 type catalog struct {
-	Fields []catalogField `json:"fields"`
+	Fields []catalogField `json:"fields"` // sorted by Name
 	// IndexKnown is false when the index could not be read; fields then come from sample logs and
 	// Indexed / Stats are unknown.
 	IndexKnown bool `json:"indexKnown"`
 }
 
-// byName returns the field shown under name.
+// byName returns the field shown under name, by binary search: Fields is sorted by name (see result).
 func (c *catalog) byName(name string) (catalogField, bool) {
-	for _, f := range c.Fields {
-		if f.Name == name {
-			return f, true
-		}
+	i := sort.Search(len(c.Fields), func(i int) bool { return c.Fields[i].Name >= name })
+	if i < len(c.Fields) && c.Fields[i].Name == name {
+		return c.Fields[i], true
 	}
 	return catalogField{}, false
 }

@@ -64,6 +64,18 @@ func (ds *datasource) logsContext(ctx context.Context, logstore string, p *conte
 	return data.Frames{frame}, nil
 }
 
+// levelColumn is the SLS field behind the level field. A field renamed by the rules maps back
+// through them; a field flattened from JSON (content_level from {"content":{"level":…}}) maps to its
+// index key path (content.level) through the logstore's catalog (nil when it cannot be read).
+func levelColumn(view *logsView, cat *catalog) string {
+	if cat != nil {
+		if f, ok := cat.byName(view.levelField); ok && f.SLSName != "" {
+			return f.SLSName
+		}
+	}
+	return view.slsName(view.levelField)
+}
+
 // logsVolume counts logs over time by level for the logs volume histogram. It runs SQL on the
 // search statement, which needs SQL statistics (doc_value) on the level field; without them it falls
 // back to GetHistograms, which only gives the total.
@@ -74,8 +86,13 @@ func (ds *datasource) logsVolume(ctx context.Context, logstore, query string, q 
 	if strings.Contains(query, "|") {
 		return data.Frames{}, nil
 	}
+	var cat *catalog // nil when the index and the sample are unreadable
+	if c, err := ds.catalog(ctx, logstore); err == nil {
+		cat = c
+	}
+	level := levelColumn(&ds.cfg.view, cat)
 	sql, err := applyMacros(fmt.Sprintf(`%s | select $__timeGroup(__time__) as time, %s as level, count(*) as count group by time, level order by time limit 100000`,
-		query, quoteIdentifier(ds.cfg.view.slsName(ds.cfg.view.levelField))), q.TimeRange, q.Interval)
+		query, quoteIdentifier(level)), q.TimeRange, q.Interval)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +100,7 @@ func (ds *datasource) logsVolume(ctx context.Context, logstore, query string, q 
 		From: q.TimeRange.From.Unix(), FromNsPart: int32(q.TimeRange.From.Nanosecond()),
 		To: q.TimeRange.To.Unix(), ToNsPart: int32(q.TimeRange.To.Nanosecond()),
 		Query: sql,
-	}, completeRetryDashboard)
+	}, ds.retryBudget(false))
 	if err == nil {
 		frames, err := buildVolumeFrames(resp.Logs, ds.cfg.sqlLocation)
 		if err != nil {
@@ -112,7 +129,7 @@ func (ds *datasource) logsVolume(ctx context.Context, logstore, query string, q 
 		ExecutedQueryString: fmt.Sprintf("logstore: %s\nGetHistograms query: %s", logstore, query),
 		Notices: []data.Notice{{Severity: data.NoticeSeverityInfo,
 			Text: fmt.Sprintf("Logs volume by level is not available (%s); showing the total. Enabling SQL statistics on field %q usually fixes it.",
-				errorText(err), ds.cfg.view.slsName(ds.cfg.view.levelField))}},
+				errorText(err), level)}},
 	}
 	return data.Frames{f}, nil
 }

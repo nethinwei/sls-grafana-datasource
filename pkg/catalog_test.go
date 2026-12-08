@@ -219,7 +219,7 @@ func TestDottedTopLevelFieldsStay(t *testing.T) {
 
 func TestRangeOnTextUsesWhere(t *testing.T) {
 	yes := true
-	cat := &catalog{Fields: []catalogField{{Name: "status", Type: "text", Indexed: &yes, SLSName: "status"}, {Name: "cost", Type: "long", Indexed: &yes, SLSName: "cost"}}}
+	cat := &catalog{Fields: []catalogField{{Name: "cost", Type: "long", Indexed: &yes, SLSName: "cost"}, {Name: "status", Type: "text", Indexed: &yes, SLSName: "status"}}}
 	q, _ := applyAdhocFilters("*", []adhocFilter{{Key: "status", Operator: ">", Value: "499"}, {Key: "cost", Operator: ">", Value: "10"}}, testView(nil, nil, true), cat, nil)
 	if q != `cost > 10 | where cast("status" as double) > 499` {
 		t.Errorf("q = %q", q)
@@ -237,5 +237,44 @@ func TestFlattenedNameThatIsAlsoARealField(t *testing.T) {
 	q, _ := applyAdhocFilters("*", []adhocFilter{{Key: "order_id", Operator: "=", Value: "TP1"}}, testView(nil, nil, true), cat, ds.learnedFields("ls"))
 	if q != "* | where "+expr+" = 'TP1'" {
 		t.Errorf("q = %q", q)
+	}
+}
+
+func TestLevelColumnOfFlattenedJSON(t *testing.T) {
+	index := &sls.Index{Keys: map[string]sls.IndexKey{
+		"content": {Type: "json", JsonKeys: map[string]*sls.JsonKey{"level": {Type: "text", DocValue: true}}},
+	}}
+	sample := []map[string]string{{"content": `{"level":"warn","msg":"x"}`}}
+	rules := append(append([]fieldRule{}, defaultFieldRules...), fieldRule{Type: "json"})
+	v := compileLogsView(logsConfig{Rules: &rules, LevelField: "content_level"})
+	view := &v
+	if got := levelColumn(view, buildCatalog(index, sample, view)); got != "content.level" {
+		t.Errorf("flattened JSON level: %q", got)
+	}
+	// Without a catalog (index and sample unreadable) the name stays as configured.
+	if got := levelColumn(view, nil); got != "content_level" {
+		t.Errorf("no catalog: %q", got)
+	}
+	// A level renamed by a rule maps back to its SLS name, as before.
+	renamed := testView(append(append([]fieldRule{}, defaultFieldRules...), fieldRule{Type: "rename", From: "lvl", To: "level"}), nil, true)
+	if got := levelColumn(renamed, &catalog{}); got != "lvl" {
+		t.Errorf("renamed level: %q", got)
+	}
+}
+
+func TestLevelColumnWhenARealFieldHasTheFlattenedName(t *testing.T) {
+	// The logs have a real content_level field and a content JSON object with a level key: the real
+	// field keeps its name and SLS name; the flattened one is content_level_extracted (content.level).
+	index := &sls.Index{Keys: map[string]sls.IndexKey{
+		"content_level": {Type: "text", DocValue: true},
+		"content":       {Type: "json", JsonKeys: map[string]*sls.JsonKey{"level": {Type: "text", DocValue: true}}},
+	}}
+	sample := []map[string]string{{"content_level": "real", "content": `{"level":"warn"}`}}
+	rules := append([]fieldRule{}, defaultFieldRules...)
+	for field, want := range map[string]string{"content_level": "content_level", "content_level_extracted": "content.level"} {
+		v := compileLogsView(logsConfig{Rules: &rules, LevelField: field})
+		if got := levelColumn(&v, buildCatalog(index, sample, &v)); got != want {
+			t.Errorf("level field %s: SLS column %q, want %q", field, got, want)
+		}
 	}
 }
