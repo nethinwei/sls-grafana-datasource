@@ -1,5 +1,10 @@
 # Changelog
 
+# v0.3.1 (2026-12-09)
+
+- 补全列出字段规则生成的字段（extract、default、template 等，以及只在抽样日志里出现的 JSON 展开字段），排在 SLS 字段后面，标为 `derived · <规则> rule`。这些字段只存在于 Grafana，写进查询时编辑器照旧提示。
+- 补全改为按前缀匹配：字段名或 SLS 名以输入开头才列出（不区分大小写）。原来按字母顺序模糊匹配，输入 `servi` 会列出 `content_service_name`。
+
 # v0.3.0 (2026-12-08)
 
 - 修复：级别字段是从 JSON 展开的字段时（如 `content_level`，SLS 索引里是 `content.level`），日志量按级别统计的 SQL 用了 Grafana 里的字段名，SLS 报 `Column 'content_level' cannot be resolved`。现在按 logstore 的字段目录换成 SLS 字段名。
