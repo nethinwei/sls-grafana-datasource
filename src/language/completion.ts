@@ -90,12 +90,18 @@ const PLAIN_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * A catalog field as a suggestion: shown under its Grafana name, inserting its SLS name (quoted in
- * SQL / SPL when it is not a plain identifier). Fields produced by rules exist only in Grafana and
- * are not suggested.
+ * SQL / SPL when it is not a plain identifier). A field produced by a rule has no SLS name: it is
+ * listed after the SLS fields, marked with the rule that derives it.
  */
-function fieldSuggestion(f: CatalogField, inPipe: boolean): Suggestion | undefined {
+export function fieldSuggestion(f: CatalogField, inPipe: boolean): Suggestion {
   if (!f.slsName) {
-    return undefined;
+    return {
+      label: f.name,
+      insertText: f.name,
+      kind: KIND.Field,
+      detail: `derived · ${f.rule ?? 'field'} rule`,
+      sortText: '2' + f.name,
+    };
   }
   const insert = inPipe && !PLAIN_IDENTIFIER.test(f.slsName) ? `"${f.slsName.replace(/"/g, '""')}"` : f.slsName;
   return {
@@ -107,6 +113,16 @@ function fieldSuggestion(f: CatalogField, inPipe: boolean): Suggestion | undefin
     // Searchable fields first.
     sortText: (f.indexed === false ? '1' : '0') + f.name,
   };
+}
+
+/**
+ * Whether a suggestion starts with the token typed so far, under its label or another name in its
+ * filterText (the SLS name of a renamed field). Monaco's own filter matches the letters anywhere
+ * (servi → content_service_name); completion here goes by prefix.
+ */
+export function startsWithToken(s: Pick<Suggestion, 'label' | 'filterText'>, token: string): boolean {
+  const t = token.toLowerCase();
+  return [s.label, ...(s.filterText?.split(' ') ?? [])].some((name) => name.toLowerCase().startsWith(t));
 }
 
 export function getCompletionProvider(monaco: typeof monacoTypes): monacoTypes.languages.CompletionItemProvider {
@@ -122,20 +138,22 @@ export function getCompletionProvider(monaco: typeof monacoTypes): monacoTypes.l
       const range = new monaco.Range(position.lineNumber, startColumn, position.lineNumber, word.endColumn);
       const textBefore = model.getValueInRange(new monaco.Range(1, 1, position.lineNumber, position.column));
       const inPipe = splitStatement(textBefore).rest !== '';
-      const fields = (fieldsByModel.get(model.uri.toString()) ?? [])
-        .map((f) => fieldSuggestion(f, inPipe))
-        .filter((s): s is Suggestion => s !== undefined);
+      const fields = (fieldsByModel.get(model.uri.toString()) ?? []).map((f) => fieldSuggestion(f, inPipe));
       return {
-        suggestions: [...fields, ...STATIC].map((s) => ({
-          label: s.label,
-          kind: s.kind,
-          detail: s.detail,
-          filterText: s.filterText,
-          sortText: s.sortText,
-          insertText: s.insertText,
-          insertTextRules: s.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
-          range,
-        })),
+        // Asked again on every keystroke, so the prefix filter follows the token as it changes.
+        incomplete: true,
+        suggestions: [...fields, ...STATIC]
+          .filter((s) => startsWithToken(s, token))
+          .map((s) => ({
+            label: s.label,
+            kind: s.kind,
+            detail: s.detail,
+            filterText: s.filterText,
+            sortText: s.sortText,
+            insertText: s.insertText,
+            insertTextRules: s.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
+            range,
+          })),
       };
     },
   };
