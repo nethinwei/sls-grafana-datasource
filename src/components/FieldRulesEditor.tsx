@@ -1,5 +1,7 @@
-import { Button, Combobox, type ComboboxOption, IconButton, Input, Stack, Text } from '@grafana/ui';
-import React from 'react';
+import { css } from '@emotion/css';
+import type { GrafanaTheme2 } from '@grafana/data';
+import { Button, Combobox, type ComboboxOption, IconButton, Input, Stack, Text, useStyles2 } from '@grafana/ui';
+import React, { useState } from 'react';
 
 import { DEFAULT_FIELD_RULES, type FieldRule, type FieldRuleType, OTEL_FIELD_RULES } from '../types';
 
@@ -23,6 +25,7 @@ interface RuleSchema {
 }
 
 const ARROW: Param = { text: '→' };
+const PROTECTED_CONTEXT_FIELDS = new Set(['__tag__:__pack_id__', '__pack_meta__']);
 
 /**
  * Every rule type and how it is edited. Adding a rule type in the backend (pkg/rules.go) takes one
@@ -106,6 +109,39 @@ const TYPES: Array<ComboboxOption<FieldRuleType>> = (Object.keys(RULE_SCHEMAS) a
   description: RULE_SCHEMAS[t].description,
 }));
 
+/** Lightweight client-side validation mirroring pkg/rules.go so mistakes surface before Save & test. */
+function ruleError(r: FieldRule): string | undefined {
+  const from = r.from?.trim() ?? '';
+  const to = r.to?.trim() ?? '';
+  const field = r.field?.trim() ?? '';
+  switch (r.type) {
+    case 'rename':
+      if (from && PROTECTED_CONTEXT_FIELDS.has(from)) {
+        return `${from} is needed by log context and cannot be renamed`;
+      }
+      if (from && to && from === to) {
+        return 'from and to must be different';
+      }
+      return undefined;
+    case 'drop':
+      if (field && PROTECTED_CONTEXT_FIELDS.has(field)) {
+        return `${field} is needed by log context and cannot be dropped`;
+      }
+      return undefined;
+    case 'extract':
+      if (r.pattern) {
+        try {
+          new RegExp(r.pattern);
+        } catch {
+          return 'Invalid regular expression';
+        }
+      }
+      return undefined;
+    default:
+      return undefined;
+  }
+}
+
 function RuleParams({
   rule,
   update,
@@ -154,20 +190,49 @@ function RuleParams({
   );
 }
 
+let ruleKeySeq = 0;
+const nextRuleKey = () => `rule-${ruleKeySeq++}`;
+
 /** Ordered list of field rules (see the README for every type). */
 export function FieldRulesEditor({ value, onChange }: Props) {
+  const styles = useStyles2(getStyles);
   const isDefault = value === undefined;
   const rules = value ?? DEFAULT_FIELD_RULES;
+
+  const [keys, setKeys] = useState<string[]>(() => rules.map(nextRuleKey));
+  if (keys.length !== rules.length) {
+    setKeys(
+      rules.length > keys.length
+        ? [...keys, ...Array.from({ length: rules.length - keys.length }, nextRuleKey)]
+        : keys.slice(0, rules.length)
+    );
+  }
+
   const set = (next: FieldRule[]) => onChange(next);
   const update = (i: number, patch: Partial<FieldRule>) => set(rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const move = (i: number, d: -1 | 1) => {
     const next = [...rules];
     [next[i], next[i + d]] = [next[i + d], next[i]];
+    setKeys((prev) => {
+      const nk = [...prev];
+      [nk[i], nk[i + d]] = [nk[i + d], nk[i]];
+      return nk;
+    });
     set(next);
+  };
+  const remove = (i: number) => {
+    setKeys((prev) => prev.filter((_, j) => j !== i));
+    set(rules.filter((_, j) => j !== i));
+  };
+  const addRule = () => {
+    setKeys((prev) => [...prev, nextRuleKey()]);
+    set([...rules, RULE_SCHEMAS.rename.blank]);
   };
   const addOtel = () => {
     const existing = new Set(rules.map((r) => `${r.type}:${r.from}`));
-    set([...rules, ...OTEL_FIELD_RULES.filter((r) => !existing.has(`${r.type}:${r.from}`))]);
+    const added = OTEL_FIELD_RULES.filter((r) => !existing.has(`${r.type}:${r.from}`));
+    setKeys((prev) => [...prev, ...added.map(nextRuleKey)]);
+    set([...rules, ...added]);
   };
 
   return (
@@ -179,28 +244,42 @@ export function FieldRulesEditor({ value, onChange }: Props) {
         <code>__pack_meta__</code> are needed by log context and cannot be renamed or dropped.
         {isDefault && ' Showing the default rules; editing them saves your own list.'}
       </Text>
-      {rules.map((rule, i) => (
-        <Stack key={i} direction="row" gap={1} alignItems="center" wrap="wrap">
-          <Combobox
-            width={12}
-            aria-label={`Rule ${i + 1} type`}
-            options={TYPES}
-            value={rule.type}
-            onChange={(o) => set(rules.map((r, j) => (j === i ? RULE_SCHEMAS[o.value].blank : r)))}
-          />
-          <RuleParams rule={rule} index={i} update={(p) => update(i, p)} />
-          <IconButton name="arrow-up" tooltip="Move up" disabled={i === 0} onClick={() => move(i, -1)} />
-          <IconButton
-            name="arrow-down"
-            tooltip="Move down"
-            disabled={i === rules.length - 1}
-            onClick={() => move(i, 1)}
-          />
-          <IconButton name="trash-alt" tooltip="Remove" onClick={() => set(rules.filter((_, j) => j !== i))} />
-        </Stack>
-      ))}
+      {rules.map((rule, i) => {
+        const err = ruleError(rule);
+        return (
+          <div key={keys[i] ?? i} className={styles.rowWrap}>
+            <div className={styles.row}>
+              <div className={styles.fields}>
+                <Combobox
+                  width={12}
+                  aria-label={`Rule ${i + 1} type`}
+                  options={TYPES}
+                  value={rule.type}
+                  onChange={(o) => set(rules.map((r, j) => (j === i ? RULE_SCHEMAS[o.value].blank : r)))}
+                />
+                <RuleParams rule={rule} index={i} update={(p) => update(i, p)} />
+              </div>
+              <div className={styles.actions}>
+                <IconButton name="arrow-up" tooltip="Move up" disabled={i === 0} onClick={() => move(i, -1)} />
+                <IconButton
+                  name="arrow-down"
+                  tooltip="Move down"
+                  disabled={i === rules.length - 1}
+                  onClick={() => move(i, 1)}
+                />
+                <IconButton name="trash-alt" tooltip="Remove" onClick={() => remove(i)} />
+              </div>
+            </div>
+            {err && (
+              <Text variant="bodySmall" color="error">
+                {err}
+              </Text>
+            )}
+          </div>
+        );
+      })}
       <Stack direction="row" gap={1}>
-        <Button variant="secondary" size="sm" icon="plus" onClick={() => set([...rules, RULE_SCHEMAS.rename.blank])}>
+        <Button variant="secondary" size="sm" icon="plus" onClick={addRule}>
           Add rule
         </Button>
         <Button variant="secondary" size="sm" onClick={addOtel}>
@@ -215,3 +294,30 @@ export function FieldRulesEditor({ value, onChange }: Props) {
     </Stack>
   );
 }
+
+const getStyles = (theme: GrafanaTheme2) => ({
+  rowWrap: css({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: theme.spacing(0.5),
+  }),
+  row: css({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.spacing(1),
+    flexWrap: 'wrap',
+  }),
+  fields: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: theme.spacing(1),
+    flexWrap: 'wrap',
+  }),
+  actions: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: theme.spacing(0.5),
+    marginLeft: 'auto',
+  }),
+});

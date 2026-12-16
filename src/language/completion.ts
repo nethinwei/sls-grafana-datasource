@@ -50,9 +50,9 @@ export const MACROS: Suggestion[] = [
 
 const STATIC: Suggestion[] = [
   ...MACROS,
-  ...keywords.map((k) => ({ label: k.label, insertText: k.label, kind: KIND.Keyword })),
-  ...operators.map((o) => ({ label: o.label, insertText: o.label, kind: KIND.Operator })),
-  ...Object.keys(functions).map((name) => ({
+  ...keywords.map((label) => ({ label, insertText: label, kind: KIND.Keyword })),
+  ...operators.map((label) => ({ label, insertText: label, kind: KIND.Operator })),
+  ...functions.map((name) => ({
     label: name,
     insertText: `${name}(\${1})`,
     kind: KIND.Function,

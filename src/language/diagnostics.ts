@@ -1,4 +1,4 @@
-import { splitStatement } from '../queryModify';
+import { isSQL, splitStatement } from '../queryModify';
 import type { CatalogField } from '../types';
 
 /** A hint on a span of the statement (character offsets). */
@@ -62,7 +62,7 @@ export function fieldDiagnostics(statement: string, fields: CatalogField[], inde
   const { search, rest } = splitStatement(statement);
   const searchStart = statement.indexOf(search);
 
-  const masked = maskQuoted(search, '"\'');
+  const masked = maskQuoted(search, '"');
   for (const m of masked.matchAll(SEARCH_FIELD)) {
     const name = m[1];
     const start = searchStart + m.index! + m[0].indexOf(name);
@@ -103,7 +103,7 @@ export function fieldDiagnostics(statement: string, fields: CatalogField[], inde
     }
   }
 
-  if (/\|\s*select\b/i.test(rest)) {
+  if (isSQL(statement)) {
     const restStart = statement.length - rest.length;
     const sql = maskQuoted(rest, "'");
     for (const m of sql.matchAll(SQL_IDENTIFIER)) {

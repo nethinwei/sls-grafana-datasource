@@ -83,7 +83,7 @@ func levelColumn(view *logsView, cat *catalog) string {
 // SQL and SPL statements have no volume: SPL filters cannot be combined with this SQL, and SQL
 // results are not logs.
 func (ds *datasource) logsVolume(ctx context.Context, logstore, query string, q backend.DataQuery) (data.Frames, error) {
-	if strings.Contains(query, "|") {
+	if _, rest := splitStatement(query); rest != "" {
 		return data.Frames{}, nil
 	}
 	var cat *catalog // nil when the index and the sample are unreadable
@@ -158,14 +158,19 @@ func errorText(err error) string {
 	return msg
 }
 
+func annotateFrame(f *data.Frame, executedQuery string, metas []sls.GetLogsV3ResponseMeta) {
+	if f.Meta == nil {
+		f.Meta = &data.FrameMeta{}
+	}
+	f.Meta.ExecutedQueryString = executedQuery
+	f.Meta.Stats = queryStats(metas)
+	f.Meta.Notices = append(f.Meta.Notices, queryNotices(metas)...)
+}
+
 func annotate(frames data.Frames, logstore, query string, metas []sls.GetLogsV3ResponseMeta) {
+	executed := fmt.Sprintf("logstore: %s\nquery: %s", logstore, query)
 	for _, f := range frames {
-		if f.Meta == nil {
-			f.Meta = &data.FrameMeta{}
-		}
-		f.Meta.ExecutedQueryString = fmt.Sprintf("logstore: %s\nquery: %s", logstore, query)
-		f.Meta.Stats = queryStats(metas)
-		f.Meta.Notices = queryNotices(metas)
+		annotateFrame(f, executed, metas)
 	}
 }
 

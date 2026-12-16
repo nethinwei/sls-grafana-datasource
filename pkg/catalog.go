@@ -154,11 +154,19 @@ func buildCatalog(index *sls.Index, sample []map[string]string, view *logsView) 
 const (
 	catalogTTL        = 5 * time.Minute
 	catalogPartialTTL = 30 * time.Second
+	catalogFetchLimit = 20 * time.Second
 )
 
+type catalogCall struct {
+	done chan struct{}
+	c    *catalog
+	err  error
+}
+
 type catalogCache struct {
-	mu      sync.Mutex
-	entries map[string]catalogEntry
+	mu       sync.Mutex
+	entries  map[string]catalogEntry
+	inflight map[string]*catalogCall
 }
 
 func (c *catalogCache) forget(logstore string) {
@@ -173,15 +181,53 @@ type catalogEntry struct {
 }
 
 // catalog returns the field catalog of a logstore, from cache when fresh. Reading the index and a
-// sample of the last 15 minutes takes two SLS requests, made at most once per TTL and logstore.
+// sample of the last 15 minutes takes two SLS requests, made at most once per TTL and logstore;
+// concurrent callers for the same logstore share one in-flight fetch.
 func (ds *datasource) catalog(ctx context.Context, logstore string) (*catalog, error) {
 	ds.catalogs.mu.Lock()
-	e, ok := ds.catalogs.entries[logstore]
-	ds.catalogs.mu.Unlock()
-	if ok && time.Since(e.at) < catalogTTL {
+	if e, ok := ds.catalogs.entries[logstore]; ok && time.Since(e.at) < catalogTTL {
+		ds.catalogs.mu.Unlock()
 		return e.c, nil
 	}
+	if fc, ok := ds.catalogs.inflight[logstore]; ok {
+		ds.catalogs.mu.Unlock()
+		select {
+		case <-fc.done:
+			return fc.c, fc.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	fc := &catalogCall{done: make(chan struct{})}
+	if ds.catalogs.inflight == nil {
+		ds.catalogs.inflight = map[string]*catalogCall{}
+	}
+	ds.catalogs.inflight[logstore] = fc
+	ds.catalogs.mu.Unlock()
 
+	go func() {
+		defer func() {
+			ds.catalogs.mu.Lock()
+			if ds.catalogs.inflight[logstore] == fc {
+				delete(ds.catalogs.inflight, logstore)
+			}
+			ds.catalogs.mu.Unlock()
+			close(fc.done)
+		}()
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogFetchLimit)
+		defer cancel()
+		fc.c, fc.err = ds.fetchCatalog(fetchCtx, logstore)
+	}()
+
+	select {
+	case <-fc.done:
+		return fc.c, fc.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (ds *datasource) fetchCatalog(ctx context.Context, logstore string) (*catalog, error) {
 	var index *sls.Index
 	var sample []map[string]string
 	var indexErr, sampleErr error

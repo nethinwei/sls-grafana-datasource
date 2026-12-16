@@ -417,7 +417,11 @@ func wideCells(frame *data.Frame) int {
 		}
 		key.Reset()
 		for _, d := range dims {
-			fmt.Fprint(&key, d.At(i), "\x00")
+			if v, ok := d.ConcreteAt(i); ok {
+				fmt.Fprint(&key, v, "\x00")
+			} else {
+				key.WriteString("\x01\x00")
+			}
 		}
 		combos[key.String()] = struct{}{}
 	}

@@ -139,6 +139,7 @@ func (p *searchParser) or() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	matchAll := left == ""
 	parts := []string{left}
 	for p.keyword("or") {
 		p.pos++
@@ -146,7 +147,13 @@ func (p *searchParser) or() (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if right == "" {
+			matchAll = true
+		}
 		parts = append(parts, right)
+	}
+	if matchAll {
+		return "", nil
 	}
 	return joinConditions(parts, " or "), nil
 }
@@ -201,9 +208,14 @@ func (p *searchParser) unary() (string, error) {
 		if c == "" {
 			return "false", nil
 		}
-		return "not " + c, nil
+		// A missing field evaluates to null in SPL; coalesce treats it as false so `not` keeps
+		// logs without the field, matching SLS search and ad hoc filters.
+		return "not coalesce(" + c + ", false)", nil
 	}
-	t, _ := p.peek()
+	t, ok := p.peek()
+	if !ok {
+		return "", userError("live tail: a condition is missing in the search")
+	}
 	if !t.quoted && t.text == "(" {
 		p.pos++
 		c, err := p.or()
@@ -224,22 +236,15 @@ func (p *searchParser) unary() (string, error) {
 
 // condition reads `key: value`, `key > number`, `key in [a b)` or `*`.
 func (p *searchParser) condition() (string, error) {
+	if p.pos >= len(p.toks) {
+		return "", userError("live tail: a condition is missing in the search")
+	}
 	t := p.toks[p.pos]
 	p.pos++
 	if !t.quoted && t.text == "*" {
 		return "", nil
 	}
 	key := t.text
-	if !t.quoted {
-		// key:value written without a space; the key may contain colons itself (__tag__:_namespace_).
-		if strings.HasSuffix(key, ":") {
-			key = strings.TrimSuffix(key, ":")
-			return p.tokenMatch(key)
-		}
-		if i := strings.LastIndexByte(key, ':'); i > 0 {
-			return tokenCondition(key[:i], key[i+1:], false)
-		}
-	}
 	next, ok := p.peek()
 	switch {
 	case ok && !next.quoted && (next.text == ":" || strings.HasPrefix(next.text, ":")):
@@ -259,6 +264,16 @@ func (p *searchParser) condition() (string, error) {
 	case ok && !next.quoted && strings.EqualFold(next.text, "in"):
 		p.pos++
 		return p.rangeCondition(key)
+	}
+	if !t.quoted {
+		// key:value written without a space; the key may contain colons itself (__tag__:_namespace_).
+		if strings.HasSuffix(key, ":") {
+			key = strings.TrimSuffix(key, ":")
+			return p.tokenMatch(key)
+		}
+		if i := strings.LastIndexByte(key, ':'); i > 0 {
+			return tokenCondition(key[:i], key[i+1:], false)
+		}
 	}
 	return "", userError("live tail cannot search the word %q in all fields: write it as field: value, or use SPL (* | where ...)", t.text)
 }

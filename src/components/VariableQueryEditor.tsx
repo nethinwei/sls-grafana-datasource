@@ -19,10 +19,15 @@ export function VariableQueryEditor({ datasource, query, onChange }: Props) {
     <Stack direction="column" gap={1}>
       <InlineField label="Logstore" labelWidth={12} tooltip="Empty uses the data source default.">
         <Input
+          key={q.logstore ?? ''}
           width={36}
           placeholder={datasource.defaultLogstore}
           defaultValue={q.logstore}
-          onBlur={(e) => onChange({ ...q, logstore: e.currentTarget.value })}
+          onBlur={(e) => {
+            if (e.currentTarget.value !== (q.logstore ?? '')) {
+              onChange({ ...q, logstore: e.currentTarget.value });
+            }
+          }}
         />
       </InlineField>
       <SLSQueryField value={q.query ?? ''} height={60} onChange={(v) => onChange({ ...q, query: v })} />

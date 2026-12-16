@@ -1,12 +1,14 @@
 import type { ScopedVars, TypedVariableModel } from '@grafana/data';
 import type { TemplateSrv } from '@grafana/runtime';
 
+import { splitStatement } from './queryModify';
+
 /**
- * `key: $var` / `key:${var}` in a search statement. When `var` is multi-valued it expands to
- * `(key: "a" or key: "b")`, the only multi-value form SLS search accepts (`key: (a or b)` is a
- * syntax error).
+ * `key: $var` / `key:${var}` in a search statement (without an explicit `:format` modifier). When
+ * `var` is multi-valued it expands to `(key: "a" or key: "b")`, the only multi-value form SLS
+ * search accepts (`key: (a or b)` is a syntax error).
  */
-const FIELD_VAR = /([\w.@:-]+?)\s*:\s*\$(?:\{(\w+)(?::\w+)?\}|(\w+))/g;
+const FIELD_VAR = /([\w.@:-]+?)\s*:\s*\$(?:\{(\w+)\}|(\w+)\b)/g;
 
 type VarLike = Pick<TypedVariableModel, 'name'> & {
   multi?: boolean;
@@ -40,19 +42,24 @@ export function multiValueFormat(value: unknown): string {
 /** Replaces template variables in an SLS query. */
 export function interpolateQuery(query: string, scopedVars: ScopedVars | undefined, templateSrv: TemplateSrv): string {
   const variables = new Map<string, VarLike>(templateSrv.getVariables().map((v) => [v.name, v as VarLike]));
+  const { search, rest } = splitStatement(query);
 
-  const expanded = query.replace(FIELD_VAR, (match: string, key: string, braced?: string, bare?: string) => {
+  const expandedSearch = search.replace(FIELD_VAR, (match: string, key: string, braced?: string, bare?: string) => {
     const name = braced ?? bare ?? '';
     if (!isMultiValued(variables.get(name)) || (scopedVars && scopedVars[name])) {
       return match;
     }
     const values = variableValues(name, scopedVars, templateSrv);
+    if (values.length === 0) {
+      return `${key}: ""`;
+    }
     if (values.length === 1) {
       return values[0] === '*' ? `${key}: *` : `${key}: ${quote(values[0])}`;
     }
     return '(' + values.map((v) => `${key}: ${quote(v)}`).join(' or ') + ')';
   });
 
+  const expanded = rest ? `${expandedSearch} ${rest}` : expandedSearch;
   return templateSrv.replace(expanded, scopedVars, multiValueFormat);
 }
 

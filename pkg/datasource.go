@@ -351,13 +351,8 @@ func (ds *datasource) execute(ctx context.Context, logstore, query string, m *qu
 			}
 		}
 	}
-	if frame.Meta == nil {
-		frame.Meta = &data.FrameMeta{}
-	}
-	frame.Meta.ExecutedQueryString = fmt.Sprintf("logstore: %s\nfrom: %s\nto: %s\nquery: %s",
-		logstore, tr.From.UTC().Format(time.RFC3339Nano), tr.To.UTC().Format(time.RFC3339Nano), req.Query)
-	frame.Meta.Stats = queryStats(metas)
-	frame.Meta.Notices = queryNotices(metas)
+	annotateFrame(frame, fmt.Sprintf("logstore: %s\nfrom: %s\nto: %s\nquery: %s",
+		logstore, tr.From.UTC().Format(time.RFC3339Nano), tr.To.UTC().Format(time.RFC3339Nano), req.Query), metas)
 	return frame, nil
 }
 
@@ -438,11 +433,13 @@ func queryNotices(metas []sls.GetLogsV3ResponseMeta) []data.Notice {
 		}
 	}
 	// SLS reports limited=100 for every SQL without LIMIT; only worth a notice when it actually cut rows.
-	if m := metas[0]; m.HasSQL && m.Limited > 0 && m.Count >= m.Limited {
-		notices = append(notices, data.Notice{
-			Severity: data.NoticeSeverityInfo,
-			Text:     fmt.Sprintf("SQL without LIMIT returns at most %d rows; add LIMIT to get more.", m.Limited),
-		})
+	if len(metas) > 0 {
+		if m := metas[0]; m.HasSQL && m.Limited > 0 && m.Count >= m.Limited {
+			notices = append(notices, data.Notice{
+				Severity: data.NoticeSeverityInfo,
+				Text:     fmt.Sprintf("SQL without LIMIT returns at most %d rows; add LIMIT to get more.", m.Limited),
+			})
+		}
 	}
 	return notices
 }

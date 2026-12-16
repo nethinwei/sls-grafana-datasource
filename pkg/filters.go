@@ -285,7 +285,7 @@ func hasTopLevelOr(s string) bool {
 	return false
 }
 
-func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' }
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
 // finite reports whether v is a finite number (ParseFloat also accepts Inf and NaN).
 func finite(v string) bool {
@@ -360,9 +360,9 @@ func isFieldChar(c byte) bool {
 	return c == '_' || c == '.' || c == '@' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
-func isWordBoundary(c byte) bool { return isSpace(c) || c == '(' || c == ')' || c == '\r' }
+func isWordBoundary(c byte) bool { return isSpace(c) || c == '(' || c == ')' }
 
-var fieldConditionStart = regexp.MustCompile(`^\s*(:|>|<|=|in\s*[\[(])`)
+var fieldConditionStart = regexp.MustCompile(`(?i)^\s*(:|>|<|=|in\s*[\[(])`)
 
 // isFieldCondition reports whether the text after a word makes the word a field name.
 func isFieldCondition(after string) bool {

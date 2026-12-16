@@ -1,11 +1,8 @@
 package main
 
 import (
-	"errors"
 	"strings"
 )
-
-var errDerivedField = errors.New("the field is produced by a field rule")
 
 // logsView is logsConfig compiled once per data source instance: everything needed to turn SLS
 // rows into a Logs frame and to describe fields to the editor.

@@ -19,7 +19,7 @@ func TestSearchToSPL(t *testing.T) {
 		{"implicit and", "level: ERROR service_name: api",
 			"(" + tok("level", "ERROR") + " and " + tok("service_name", "api") + ")"},
 		{"or with parentheses and not", "(level: ERROR or level: WARN) and not msg: retry",
-			"((" + tok("level", "ERROR") + " or " + tok("level", "WARN") + ") and not " + tok("msg", "retry") + ")"},
+			"((" + tok("level", "ERROR") + " or " + tok("level", "WARN") + ") and not coalesce(" + tok("msg", "retry") + ", false))"},
 		{"quoted phrase", `msg: "db: error"`, tok("msg", `db: error`)},
 		{"wildcard", "msg: time*", tok("msg", `time[^`+searchDelimiters+`]*`)},
 		{"regex characters are literal", "path: /v1/a.b", tok("path", `/v1/a\.b`)},
@@ -28,6 +28,10 @@ func TestSearchToSPL(t *testing.T) {
 		{"comparison", "cost_ms >= 100", `cast("cost_ms" as double) >= 100`},
 		{"range", "status in [200 300)", `(cast("status" as double) >= 200 and cast("status" as double) < 300)`},
 		{"star and condition", "* and level: ERROR", tok("level", "ERROR")},
+		{"star or condition matches all", "* or level: ERROR", ""},
+		{"condition or star matches all", "level: ERROR or *", ""},
+		{"colon field comparison", "__tag__:_code_ >= 400", `cast("__tag__:_code_" as double) >= 400`},
+		{"colon field range", "__tag__:_port_ in [8000 9000)", `(cast("__tag__:_port_" as double) >= 8000 and cast("__tag__:_port_" as double) < 9000)`},
 	}
 	for _, c := range cases {
 		got, err := searchToSPL(c.in)
@@ -48,7 +52,7 @@ func TestSearchToSPL(t *testing.T) {
 }
 
 func TestSearchToSPLErrors(t *testing.T) {
-	for _, in := range []string{"timeout", "level: ERROR and timeout", "level:", "(level: ERROR", `msg: "open`, "cost > abc", "status in [1 x)"} {
+	for _, in := range []string{"timeout", "level: ERROR and timeout", "level:", "(level: ERROR", `msg: "open`, "cost > abc", "status in [1 x)", "not", "level: ERROR and not"} {
 		if got, err := searchToSPL(in); err == nil {
 			t.Errorf("searchToSPL(%q) = %q, want an error", in, got)
 		}

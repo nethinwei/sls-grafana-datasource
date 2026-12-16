@@ -505,6 +505,9 @@ func flattenJSON(t *table, ctx *applyContext, existing map[string]bool, src, pre
 		}
 		if existing[name] {
 			name += "_extracted"
+			if existing[name] {
+				continue
+			}
 		}
 		if p, seen := ctx.flattened[name]; !seen {
 			if ctx.maxFlattened > 0 && len(ctx.flattened) >= ctx.maxFlattened {
@@ -544,9 +547,15 @@ func sanitizeName(s string) string {
 // (request_method), which stay filterable under the SLS name. Other flattened fields are found by
 // running the rules on sample logs (buildCatalog).
 func (r jsonRule) describe(c *catalogBuilder) {
-	for name, f := range c.fields {
+	names := make([]string, 0, len(c.fields))
+	for name := range c.fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		f := c.fields[name]
 		base, sub, ok := strings.Cut(name, ".")
-		if !ok || f.SLSName == "" || (r.from != "" && base != r.from) || strings.HasPrefix(base, "__") {
+		if !ok || f == nil || f.SLSName == "" || (r.from != "" && base != r.from) || strings.HasPrefix(base, "__") {
 			continue
 		}
 		// Only keys of a JSON index: a top-level field named like service.name stays as it is.

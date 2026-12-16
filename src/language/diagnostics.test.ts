@@ -45,4 +45,8 @@ describe('fieldDiagnostics', () => {
   it('says nothing when the index is unknown', () => {
     expect(fieldDiagnostics('msg: a', fields, false)).toEqual([]);
   });
+
+  it('does not treat single quotes in search as string delimiters', () => {
+    expect(hints("level: it's and msg: 1")).toEqual([['msg', 'no']]);
+  });
 });

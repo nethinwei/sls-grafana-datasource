@@ -66,8 +66,16 @@ describe('interpolateQuery', () => {
       '* | select count(*) from log where service_name in (${service_name:json})',
       '* | select count(*) from log where service_name in (["topup","cashier"])',
     ],
+    // Explicit :format modifier or colon after the pipe is left to Grafana's template engine.
+    ['service_name: ${service_name:json}', 'service_name: ["topup","cashier"]'],
+    ['* | where msg = \'key: $service_name\'', '* | where msg = \'key: topup OR cashier\''],
   ])('%s', (input, want) => {
     expect(interpolateQuery(input, {}, srv)).toBe(want);
+  });
+
+  it('handles empty multi-value selection without producing invalid empty parentheses', () => {
+    const emptySrv = fakeTemplateSrv([{ name: 'empty', multi: true, current: [] }]);
+    expect(interpolateQuery('service_name: $empty', {}, emptySrv)).toBe('service_name: ""');
   });
 
   it('uses the scoped value of repeated panels instead of expanding', () => {

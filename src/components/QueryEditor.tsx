@@ -1,6 +1,7 @@
 import type { QueryEditorProps } from '@grafana/data';
 import { getTemplateSrv } from '@grafana/runtime';
 import {
+  Alert,
   Button,
   Combobox,
   type ComboboxOption,
@@ -36,14 +37,23 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery, range }: 
   const [consoleError, setConsoleError] = useState<string>();
 
   useEffect(() => {
-    datasource.getLogstores().then(setLogstores, () => setLogstores([]));
+    let current = true;
+    datasource.getLogstores().then(
+      (list) => current && setLogstores(list),
+      () => current && setLogstores([])
+    );
+    return () => {
+      current = false;
+    };
   }, [datasource]);
 
   // Field catalog of the chosen logstore: completion, hints and the field browser.
   const [catalog, setCatalog] = useState<Catalog>();
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [browsing, setBrowsing] = useState(false);
-  const catalogLogstore = query.logstore?.startsWith('$') ? undefined : query.logstore || undefined;
+  const resolvedLogstore = query.logstore ? getTemplateSrv().replace(query.logstore) : '';
+  const catalogLogstore =
+    resolvedLogstore && !resolvedLogstore.startsWith('$') ? resolvedLogstore : undefined;
   useEffect(() => {
     let current = true; // a slower answer for a previous logstore must not overwrite this one
     datasource.getCatalog(catalogLogstore).then(
@@ -100,10 +110,11 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery, range }: 
 
   return (
     <Stack direction="column" gap={1}>
-      <InlineFieldRow>
+      <Stack direction="row" gap={1} alignItems="center" wrap="wrap">
         <InlineField
           label="Logstore"
           labelWidth={12}
+          shrink
           tooltip="Empty uses the data source default. Variables are allowed."
         >
           <Combobox<string>
@@ -121,7 +132,7 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery, range }: 
           size="md"
           icon="external-link-alt"
           onClick={openConsole}
-          tooltip={consoleError ?? 'Open this query in the SLS console'}
+          tooltip="Open this query in the SLS console"
         >
           SLS console
         </Button>
@@ -134,7 +145,16 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery, range }: 
         >
           Fields
         </Button>
-      </InlineFieldRow>
+      </Stack>
+      {consoleError && (
+        <Alert
+          severity="error"
+          title="Cannot open SLS console"
+          onRemove={() => setConsoleError(undefined)}
+        >
+          {consoleError}
+        </Alert>
+      )}
       {browsing && (
         <FieldBrowser
           catalog={catalog}
@@ -158,6 +178,7 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery, range }: 
           tooltip={`Log rows returned by search queries (1-${MAX_MAX_LINES}). SQL is limited by its LIMIT.`}
         >
           <Input
+            key={query.maxLines ?? ''}
             type="number"
             width={12}
             min={1}
@@ -187,6 +208,7 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery, range }: 
             tooltip="SQL column holding the time. With a time column the result becomes time series, one per combination of string columns."
           >
             <Input
+              key={query.timeColumn ?? ''}
               width={14}
               placeholder="time"
               defaultValue={query.timeColumn}

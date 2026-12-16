@@ -68,5 +68,9 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+	// Trim back to a UTF-8 rune boundary so multi-byte characters are not split.
+	for n > 0 && (s[n]&0xc0) == 0x80 {
+		n--
+	}
 	return s[:n] + "..."
 }

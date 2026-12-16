@@ -117,6 +117,10 @@ func (ds *datasource) RunStream(ctx context.Context, req *backend.RunStreamReque
 		}
 		rows, keys, err := t.pull(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				logger.Debug("live tail stopped", "path", req.Path)
+				return nil
+			}
 			if fatal(err) {
 				return t.fail(sender, err)
 			}
@@ -138,10 +142,11 @@ type tailShard struct {
 }
 
 type tailer struct {
-	ds       *datasource
-	logstore string
-	spl      string
-	cursors  map[int]*tailShard
+	ds        *datasource
+	logstore  string
+	spl       string
+	cursors   map[int]*tailShard
+	nextShard int // round-robin start index so a busy shard cannot starve higher-ID shards
 	// columns are the frame's columns so far, in first-seen order: every frame of the stream carries
 	// all of them, since Grafana drops the values of a column that a newer schema leaves out.
 	columns []string
@@ -177,6 +182,11 @@ func (t *tailer) pull(ctx context.Context) ([]map[string]string, [][]string, err
 		ids = append(ids, id)
 	}
 	sort.Ints(ids)
+	if len(ids) > 1 {
+		start := t.nextShard % len(ids)
+		ids = append(ids[start:], ids[:start]...)
+		t.nextShard = (start + 1) % len(ids)
+	}
 	var rows []map[string]string
 	var keys [][]string
 	var errs []error

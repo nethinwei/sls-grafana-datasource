@@ -30,7 +30,14 @@ import { DataSourceWithBackend, getTemplateSrv, type TemplateSrv } from '@grafan
 import { lastValueFrom, merge, type Observable, of, tap } from 'rxjs';
 
 import { VariableQueryEditor } from './components/VariableQueryEditor';
-import { addStringFilter, hasFieldFilter, hasWhereFilter, toggleFieldFilter, toggleWhereFilter } from './queryModify';
+import {
+  addStringFilter,
+  hasFieldFilter,
+  hasWhereFilter,
+  splitStatement,
+  toggleFieldFilter,
+  toggleWhereFilter,
+} from './queryModify';
 import { tailQuery } from './streaming';
 import { interpolateLogstore, interpolateQuery } from './templating';
 import {
@@ -54,7 +61,7 @@ interface CatalogEntry {
 
 /** A search or SPL statement without SQL returns logs; only plain search has a volume histogram. */
 function isPlainSearch(query: SLSQuery): boolean {
-  return !query.queryType && !(query.query ?? '').includes('|');
+  return !query.queryType && splitStatement(query.query ?? '').rest === '';
 }
 
 /** Default SQL for new panels and alert rules: event count over time. */
@@ -193,10 +200,6 @@ export class SLSDataSource
     if (filters?.length && query.queryType !== QUERY_TYPE_LOGS_CONTEXT) {
       out.adhocFilters = filters;
     }
-    if (!query.queryType) {
-      // Field filters (➕ / ➖) need the catalog synchronously: load it with the first query.
-      this.getCatalog(this.resolveLogstore(out.logstore) || undefined).catch(() => undefined);
-    }
     return out;
   }
 
@@ -288,10 +291,10 @@ export class SLSDataSource
     return logstores.size === 1 && only ? only : undefined;
   }
 
-  /** Filterable fields: SLS fields under their Grafana names, without SLS meta fields. */
+  /** Filterable fields: SLS fields and flattened JSON fields under their Grafana names, without SLS meta fields. */
   async getTagKeys(options?: DataSourceGetTagKeysOptions<SLSQuery>): Promise<MetricFindValue[]> {
     const catalog = await this.getCatalog(this.filterLogstore(options?.queries));
-    return catalog.fields.filter((f) => f.slsName && !f.name.startsWith('__')).map((f) => ({ text: f.name }));
+    return catalog.fields.filter((f) => (f.slsName || f.expr) && !f.name.startsWith('__')).map((f) => ({ text: f.name }));
   }
 
   /** Most frequent values of a field, restricted by the other filters. */

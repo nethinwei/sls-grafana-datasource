@@ -282,7 +282,7 @@ func (p *parser) errorf(msg string) error { return fmt.Errorf("%s at offset %d",
 func (p *parser) strReusing(want string) (string, error) {
 	start := p.i
 	if end := start + 1 + len(want); end < len(p.b) && p.b[start] == '"' && p.b[end] == '"' &&
-		string(p.b[start+1:end]) == want && strings.IndexByte(want, '\\') < 0 {
+		string(p.b[start+1:end]) == want && strings.IndexByte(want, '\\') < 0 && strings.IndexByte(want, '"') < 0 {
 		p.i = end + 1
 		return want, nil
 	}
