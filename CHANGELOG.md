@@ -1,5 +1,17 @@
 # Changelog
 
+# v0.4.0 (2026-12-16)
+
+- 新增 **Live tail**（数据源配置「Live tail」，默认关闭）：打开后 Explore 显示 Live 按钮，新写入的日志随时追加到下方。用 SLS 消费接口（ListShards、GetCursor、带 SPL 的 PullLogs）按分片从当前位置顺序读取，不走索引、没有索引延迟，也不会重复；过滤由 SLS 在服务端用 SPL 完成。检索里的 `字段: 值`、比较、`in` 区间、`and` / `or` / `not` 自动转成 SPL（按 SLS 的分词规则匹配、不区分大小写），`|` 后的 SPL 原样保留；全文关键词与 SQL 不支持。同一条查询的多个观看者共用一路读取（Grafana Live 频道）。需要浏览器能经 WebSocket 连上 Grafana（`/api/live/ws`），以及 logstore 的 `log:ListShards`、`log:GetCursorOrData` 权限；打开后「Save & test」会实际读一次并报告结果。
+- 编辑器：检索里写改名后的字段不再提示「请改用 SLS 原名」（这个字段的 SLS 原名没有索引时仍会提示）；补全在检索里插入改名后的名字，在 `|` 之后的 SQL / SPL 里仍插入 SLS 原名。
+- 查询的检索部分（第一个 `|` 之前）可以直接写 `rename` 改名后的字段：配置了 `__tag__:_container_name_` → `service` 时，`service: api and level: ERROR` 发给 SLS 前换成 `__tag__:_container_name_: api and level: ERROR`。原来改名只影响显示，按显示的名字搜不到。引号里的内容、全文检索的词、字段值不会被替换；`|` 之后的 SQL 与 SPL 仍写 SLS 原名。日志量统计与字段取值提示同样换名。
+- Explore 里 ➕ / ➖ 对改名的字段写入改名后的名字（`service: "api"`），不再写 SLS 原名：改名后的名字与另一个 SLS 字段同名时（`lane` → `req_lane`、`__tag__:_namespace_` → `lane`），写原名会被当成另一个字段。
+- 看板筛选需要 SPL（无索引字段、JSON 展开字段）时，日志量直方图给出原因提示，不再静默为空。
+- 日志查询最多等待字段目录 2 秒，SLS 读取索引变慢时不再拖慢查询；SQL 结果按时间排序的开销降低。
+- 修复：读取索引（GetIndex）临时失败（5xx、超时、网络）时，字段目录按「无权限」缓存 5 分钟，期间看板对无索引字段的筛选写成检索条件、结果为空。现在只有缺少权限时缓存 5 分钟，临时失败 30 秒后重读。
+- 修复：字段浏览的「Refresh」可能拿到修改索引之前就已开始读取的旧目录，并把它留在缓存里。
+- 修复：并发的首批请求在 SLS SDK 惰性创建 HTTP 客户端时存在数据竞争。
+
 # v0.3.1 (2026-12-09)
 
 - 补全列出字段规则生成的字段（extract、default、template 等，以及只在抽样日志里出现的 JSON 展开字段），排在 SLS 字段后面，标为 `derived · <规则> rule`。这些字段只存在于 Grafana，写进查询时编辑器照旧提示。

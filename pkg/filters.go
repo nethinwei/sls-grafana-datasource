@@ -285,10 +285,86 @@ func hasTopLevelOr(s string) bool {
 	return false
 }
 
-func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' }
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
 // finite reports whether v is a finite number (ParseFloat also accepts Inf and NaN).
 func finite(v string) bool {
 	f, err := strconv.ParseFloat(v, 64)
 	return err == nil && !math.IsInf(f, 0) && !math.IsNaN(f)
+}
+
+// searchRenamed writes the fields renamed by the rules under their SLS names in the search part of
+// a statement, so a query can use the names shown in Grafana: with `__tag__:_container_name_`
+// renamed to service, `service: api and level: ERROR | select ...` runs as
+// `__tag__:_container_name_: api and level: ERROR | select ...`. A field name is a word at the
+// start of the search or after a space or parenthesis, followed by `:`, a comparison (`>`, `<`,
+// `=`) or ` in [`/` in (`; quoted text is left alone. Each name is replaced once, so renames that
+// swap names (lane → req_lane, __tag__:_namespace_ → lane) resolve as configured. The SQL and SPL
+// after the first pipe keep SLS names.
+func searchRenamed(query string, view *logsView) string {
+	if len(view.slsNames) == 0 {
+		return query
+	}
+	search, rest := splitStatement(query)
+	var out strings.Builder
+	changed := false
+	var quote byte
+	for i := 0; i < len(search); {
+		c := search[i]
+		switch {
+		case quote != 0:
+			if c == '\\' && i+1 < len(search) {
+				out.WriteByte(c)
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+			out.WriteByte(search[i])
+			i++
+			continue
+		case c == '"':
+			quote = c
+			out.WriteByte(c)
+			i++
+			continue
+		case !isFieldChar(c) || (i > 0 && !isWordBoundary(search[i-1])):
+			out.WriteByte(c)
+			i++
+			continue
+		}
+		j := i
+		for j < len(search) && isFieldChar(search[j]) {
+			j++
+		}
+		name := search[i:j]
+		if sls, renamed := view.slsNames[name]; renamed && isFieldCondition(search[j:]) {
+			out.WriteString(searchKey(sls))
+			changed = true
+		} else {
+			out.WriteString(name)
+		}
+		i = j
+	}
+	if !changed {
+		return query
+	}
+	if rest == "" {
+		return out.String()
+	}
+	return out.String() + " " + rest
+}
+
+// isFieldChar reports characters of a field name in search; `:` ends the name (it separates the
+// name from the value), so a name with a colon (__tag__:...) is never taken for a renamed field.
+func isFieldChar(c byte) bool {
+	return c == '_' || c == '.' || c == '@' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func isWordBoundary(c byte) bool { return isSpace(c) || c == '(' || c == ')' }
+
+var fieldConditionStart = regexp.MustCompile(`(?i)^\s*(:|>|<|=|in\s*[\[(])`)
+
+// isFieldCondition reports whether the text after a word makes the word a field name.
+func isFieldCondition(after string) bool {
+	return fieldConditionStart.MatchString(after)
 }

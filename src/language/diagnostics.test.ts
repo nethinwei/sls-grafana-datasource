@@ -18,11 +18,20 @@ function hints(statement: string) {
 describe('fieldDiagnostics', () => {
   it('flags search on fields without an index or with Grafana-only names', () => {
     expect(hints('level: ERROR and msg: "a: b"')).toEqual([['msg', 'no']]);
-    expect(hints('host.name: web-1 or (service.name: pay)')).toEqual([
-      ['host.name', 'the'],
-      ['service.name', 'produced'],
-    ]);
+    expect(hints('host.name: web-1 or (service.name: pay)')).toEqual([['service.name', 'produced']]);
     expect(hints('__tag__:__hostname__: web-1')).toEqual([]);
+  });
+
+  it('accepts renamed fields in search, which the backend maps back, unless the SLS field has no index', () => {
+    const swapped: CatalogField[] = [
+      { name: 'lane', indexed: true, slsName: '__tag__:_namespace_', rule: 'rename' },
+      { name: 'req_lane', indexed: false, slsName: 'lane', rule: 'rename' },
+      { name: 'content_caller', indexed: true, slsName: 'content.caller', rule: 'json' },
+    ];
+    const got = (q: string) => fieldDiagnostics(q, swapped, true).map((d) => q.slice(d.start, d.end));
+    expect(got('lane: base')).toEqual([]);
+    expect(got('req_lane: x')).toEqual(['req_lane']);
+    expect(got('content_caller: a')).toEqual(['content_caller']);
   });
 
   it('flags SQL on fields without statistics, ignoring strings', () => {
@@ -35,5 +44,9 @@ describe('fieldDiagnostics', () => {
 
   it('says nothing when the index is unknown', () => {
     expect(fieldDiagnostics('msg: a', fields, false)).toEqual([]);
+  });
+
+  it('does not treat single quotes in search as string delimiters', () => {
+    expect(hints("level: it's and msg: 1")).toEqual([['msg', 'no']]);
   });
 });

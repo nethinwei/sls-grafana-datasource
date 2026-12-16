@@ -153,7 +153,7 @@ func BenchmarkLogsFrame(b *testing.B) {
 		b.Run(c.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				buildLogsFrame(logs, keys, view)
+				logsFrame(logs, keys, view)
 			}
 		})
 	}

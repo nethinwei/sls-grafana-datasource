@@ -29,15 +29,6 @@ export const languageConfiguration: monacoTypes.languages.LanguageConfiguration 
   folding: {},
 };
 
-const slsFunctionsList = Object.keys(functions);
-
-const slsKeywordsList = keywords.map((value) => {
-  return value.label;
-});
-const slsoperatorList = operators.map((value) => {
-  return value.label;
-});
-
 export const language = {
   ignoreCase: true,
   defaultToken: '',
@@ -53,9 +44,9 @@ export const language = {
   integersuffix: /(ll|LL|u|U|l|L)?(ll|LL|u|U|l|L)?/,
   floatsuffix: /[fFlL]?/,
 
-  keywords: slsKeywordsList,
-  operators: slsoperatorList,
-  builtinFunctions: slsFunctionsList,
+  keywords: [...keywords],
+  operators: [...operators],
+  builtinFunctions: [...functions],
   builtinVariables: [],
   pseudoColumns: ['$ACTION', '$IDENTITY', '$ROWGUID', '$PARTITION'],
   tokenizer: {

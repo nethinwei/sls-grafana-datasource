@@ -22,6 +22,23 @@ func TestWideTableLimit(t *testing.T) {
 	if _, err := buildSQLFrame(keys, types, rows, "time", time.UTC, 10000); err != nil {
 		t.Fatalf("at the limit: %v", err)
 	}
+
+	// Low-cardinality dimension repeated across many timestamps must deduplicate by value, not pointer address:
+	// 100 distinct seconds × 2 distinct services × 1 value column = 200 cells (not 100 × 200 = 20000).
+	var lowCard []map[string]string
+	for i := 0; i < 100; i++ {
+		ts := fmt.Sprint(1700000000 + i)
+		lowCard = append(lowCard,
+			map[string]string{"time": ts, "service": "api", "latency": "1"},
+			map[string]string{"time": ts, "service": "web", "latency": "2"},
+		)
+	}
+	if _, err := buildSQLFrame([]string{"time", "service", "latency"}, types, lowCard, "time", time.UTC, 200); err != nil {
+		t.Fatalf("low-cardinality wide table rejected: %v", err)
+	}
+	if _, err := buildSQLFrame([]string{"time", "service", "latency"}, types, lowCard, "time", time.UTC, 199); err == nil || !strings.Contains(err.Error(), "200 time series cells") {
+		t.Fatalf("err = %v, want 200 cells error", err)
+	}
 }
 
 func TestJSONFlattenLimit(t *testing.T) {
@@ -33,7 +50,7 @@ func TestJSONFlattenLimit(t *testing.T) {
 	}
 	v := compileLogsView(logsConfig{})
 	v.maxFlattened = 20
-	f := buildLogsFrame(logs, nil, &v)
+	f := logsFrame(logs, nil, &v)
 	flattened := 0
 	for _, fl := range f.Fields {
 		if strings.HasPrefix(fl.Name, "counts_") {
@@ -60,9 +77,7 @@ func TestJSONNameClashIsDeterministic(t *testing.T) {
 
 func TestLearnedFieldsPerLogstore(t *testing.T) {
 	ds := &datasource{}
-	f := data.NewFrame("logs")
-	f.Meta = &data.FrameMeta{Custom: map[string]any{fieldExprsKey: map[string]string{"http_method": "e"}}}
-	ds.learnFields("a", f)
+	ds.learnFields("a", ruleFields{"http_method": "e"})
 	if e, ok := ds.learnedFields("a")("http_method"); !ok || e != "e" {
 		t.Errorf("a: %q %v", e, ok)
 	}
@@ -104,5 +119,28 @@ func TestTimeColumnFormatsAndBadRows(t *testing.T) {
 	}
 	if n, _ := f.RowLen(); n != 2 || len(f.Meta.Notices) != 1 {
 		t.Errorf("rows=%d notices=%v, want the bad row left out with a notice", n, f.Meta.Notices)
+	}
+
+	// annotateFrame must preserve notices already attached by buildSQLFrame / buildLogsFrame.
+	annotateFrame(f, "logstore: a\nquery: *", nil)
+	if len(f.Meta.Notices) != 1 {
+		t.Errorf("annotateFrame overwrote existing notices: %v", f.Meta.Notices)
+	}
+}
+
+func TestReviewFixes(t *testing.T) {
+	if !hasTopLevelOr("a: 1\r\nor b: 2") {
+		t.Error("hasTopLevelOr missed CRLF before or")
+	}
+	v := compileLogsView(logsConfig{Rules: &[]fieldRule{{Type: "rename", From: "__tag__:code", To: "code"}}})
+	if got := searchRenamed("code IN [200 299]", &v); got != "__tag__:code IN [200 299]" {
+		t.Errorf("searchRenamed uppercase IN = %q", got)
+	}
+	if got := truncate("你好世界", 4); got != "你..." {
+		t.Errorf("truncate split UTF-8 rune: %q", got)
+	}
+	from, to := rangeOrDefault(0, 0)
+	if to-from != 900 || from <= 0 {
+		t.Errorf("rangeOrDefault(0, 0) = (%d, %d), want last 15m", from, to)
 	}
 }

@@ -42,7 +42,7 @@ func (ds *datasource) handleLogstoreList(w http.ResponseWriter, r *http.Request)
 		if ds.cfg.LogStore != "" {
 			fallback = []string{ds.cfg.LogStore}
 		}
-		_, _, msg := classifyError(err)
+		msg := errorText(err)
 		writeJSON(w, http.StatusOK, map[string]any{"data": fallback, "res": fallback, "message": msg})
 		return
 	}
@@ -100,7 +100,7 @@ func (ds *datasource) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	c, err := ds.catalog(ctx, logstore)
 	if err != nil {
-		_, _, msg := classifyError(err)
+		msg := errorText(err)
 		writeJSON(w, http.StatusOK, map[string]any{"fields": []catalogField{}, "message": msg})
 		return
 	}
@@ -134,6 +134,7 @@ func (ds *datasource) handleFieldValues(w http.ResponseWriter, r *http.Request) 
 	if search == "" {
 		search = "*"
 	}
+	search = searchRenamed(search, &ds.cfg.view)
 	limit := min(max(req.Limit, 1), 1000)
 	if req.Limit == 0 {
 		limit = 200
@@ -146,13 +147,11 @@ func (ds *datasource) handleFieldValues(w http.ResponseWriter, r *http.Request) 
 
 	// Fields produced by rules only exist in Grafana: their values come from a sample run through
 	// the rules. Other fields are grouped by SQL under their SLS name.
-	err := errDerivedField
+	fromSec, toSec := rangeOrDefault(req.From, req.To)
 	if target, ok := filterTarget(req.Key, view, cat, ds.learnedFields(logstore)); ok {
 		sql := fmt.Sprintf("%s | select %s as value, count(*) as count group by value order by count desc limit %d", search, target.expr, limit)
 		sql, _ = applyAdhocFilters(sql, req.Filters, view, cat, ds.learnedFields(logstore))
-		var resp *logsResponse
-		resp, err = ds.getLogs(ctx, logstore, &sls.GetLogRequest{From: req.From / 1000, To: max(req.To/1000, req.From/1000+1), Query: sql})
-		if err == nil {
+		if resp, err := ds.getLogs(ctx, logstore, &sls.GetLogRequest{From: fromSec, To: toSec, Query: sql}); err == nil {
 			values := make([]string, 0, len(resp.Logs))
 			for _, row := range resp.Logs {
 				if v := row["value"]; !isNull(v) {
@@ -166,13 +165,17 @@ func (ds *datasource) handleFieldValues(w http.ResponseWriter, r *http.Request) 
 	search, _ = applyAdhocFilters(search, req.Filters, view, cat, ds.learnedFields(logstore))
 	logs, sampleErr := ds.sample(ctx, logstore, search, req.From, req.To)
 	if sampleErr != nil {
-		_, _, msg := classifyError(sampleErr)
+		msg := errorText(sampleErr)
 		writeJSON(w, http.StatusOK, map[string]any{"values": []string{}, "message": msg})
 		return
 	}
+	sampleKey := req.Key
+	if sampleKey == "detected_level" {
+		sampleKey = view.levelField
+	}
 	counts := map[string]int{}
-	if t, _ := view.table(logs); t.cols[req.Key] != nil {
-		c := t.cols[req.Key]
+	if t, _ := view.table(logs); t.cols[sampleKey] != nil {
+		c := t.cols[sampleKey]
 		for i, ok := range c.present {
 			if ok && c.values[i] != "" {
 				counts[c.values[i]]++
@@ -187,13 +190,17 @@ func (ds *datasource) handleFieldValues(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"values": values[:min(len(values), limit)], "source": "sample"})
 }
 
+func rangeOrDefault(fromMs, toMs int64) (int64, int64) {
+	if fromMs > 0 && toMs > fromMs {
+		return fromMs / 1000, max(toMs/1000, fromMs/1000+1)
+	}
+	to := time.Now().Unix()
+	return to - 900, to
+}
+
 // sample returns up to 100 recent logs; the range defaults to the last 15 minutes.
 func (ds *datasource) sample(ctx context.Context, logstore, query string, fromMs, toMs int64) ([]map[string]string, error) {
-	to := time.Now().Unix()
-	from := to - 900
-	if fromMs > 0 && toMs > fromMs {
-		from, to = fromMs/1000, max(toMs/1000, fromMs/1000+1)
-	}
+	from, to := rangeOrDefault(fromMs, toMs)
 	resp, err := ds.getLogs(ctx, logstore, &sls.GetLogRequest{From: from, To: to, Query: query, Lines: linesPerRequest, Reverse: true})
 	if err != nil {
 		return nil, err

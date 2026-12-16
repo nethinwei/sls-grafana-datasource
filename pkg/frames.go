@@ -24,7 +24,10 @@ import (
 //
 // Grafana takes the severity from a field named "level"; when the configured level field has
 // another name it is copied to "detected_level".
-func buildLogsFrame(logs []map[string]string, keys [][]string, f *logsView) *data.Frame {
+//
+// The returned ruleFields tell how filters reach the fields the rules produced; describeFilters
+// turns them into the frame's filter descriptors.
+func buildLogsFrame(logs []map[string]string, keys [][]string, f *logsView) (*data.Frame, ruleFields) {
 	n := len(logs)
 	t, run := f.table(logs)
 
@@ -133,13 +136,12 @@ func buildLogsFrame(logs []map[string]string, keys [][]string, f *logsView) *dat
 	// How field filters (➕ / ➖, dashboard filters) reach fields the rules produced: flattened JSON
 	// fields through an SPL expression, other produced fields not at all (they exist only in
 	// Grafana). Fields of the logs and renamed ones are filtered by name.
-	var grafanaOnly []string
-	exprs := map[string]string{}
+	produced := ruleFields{}
 	for _, k := range names {
 		if e := f.fieldExpr(k, run); e != "" {
-			exprs[k] = e
+			produced[k] = e
 		} else if f.derived[k] {
-			grafanaOnly = append(grafanaOnly, k)
+			produced[k] = ""
 		}
 	}
 	frame.Meta = &data.FrameMeta{PreferredVisualization: data.VisTypeLogs}
@@ -147,18 +149,12 @@ func buildLogsFrame(logs []map[string]string, keys [][]string, f *logsView) *dat
 		frame.Meta.Notices = append(frame.Meta.Notices, data.Notice{Severity: data.NoticeSeverityInfo, Text: fmt.Sprintf(
 			"Only %d nested fields were flattened; the JSON of the others stays in the line. Raise \"Max flattened fields\" in the data source settings to flatten more.", f.maxFlattened)})
 	}
-	if len(grafanaOnly) > 0 || len(exprs) > 0 {
-		frame.Meta.Custom = map[string]any{grafanaOnlyFieldsKey: grafanaOnly, fieldExprsKey: exprs}
-	}
-	return frame
+	return frame, produced
 }
 
-// Frame meta keys: the fields SLS cannot filter on, and the SPL expressions of flattened JSON
-// fields.
-const (
-	grafanaOnlyFieldsKey = "grafanaOnlyFields"
-	fieldExprsKey        = "fieldExprs"
-)
+// ruleFields maps the fields the rules produced in a result to the SPL expression reading them
+// (flattened JSON), or to "" when SLS cannot filter on them (they exist only in Grafana).
+type ruleFields map[string]string
 
 type lineColumn struct {
 	name string
@@ -288,7 +284,10 @@ func buildSQLFrame(keys, columnTypes []string, rows []map[string]string, timeCol
 			kept = append(kept, row)
 			times = append(times, t)
 		}
-		rows = kept
+		// Ascending time, as long-to-wide and the time series panel need; stable, so rows of one
+		// time keep SLS's order.
+		order := timeOrder(times)
+		rows, times = permute(kept, order), permute(times, order)
 	}
 
 	frame := data.NewFrame("")
@@ -352,8 +351,9 @@ func hasUnsafeInteger(values []string) bool {
 	return false
 }
 
+// toTimeSeries turns a frame sorted by time into time series.
 func toTimeSeries(frame *data.Frame, timeIdx int, maxWideCells int) (*data.Frame, error) {
-	// Time first, then sort ascending: both are required by long-to-wide and by the time series panel.
+	// Time first, as long-to-wide and the time series panel require.
 	fields := make([]*data.Field, 0, len(frame.Fields))
 	fields = append(fields, frame.Fields[timeIdx])
 	for i, f := range frame.Fields {
@@ -362,7 +362,6 @@ func toTimeSeries(frame *data.Frame, timeIdx int, maxWideCells int) (*data.Frame
 		}
 	}
 	frame.Fields = fields
-	sortByTime(frame)
 
 	hasString := false
 	for _, f := range frame.Fields[1:] {
@@ -417,7 +416,11 @@ func wideCells(frame *data.Frame) int {
 		}
 		key.Reset()
 		for _, d := range dims {
-			fmt.Fprint(&key, d.At(i), "\x00")
+			if v, ok := d.ConcreteAt(i); ok {
+				fmt.Fprint(&key, v, "\x00")
+			} else {
+				key.WriteString("\x01\x00")
+			}
 		}
 		combos[key.String()] = struct{}{}
 	}
@@ -431,27 +434,23 @@ func wideCells(frame *data.Frame) int {
 	return cells
 }
 
-func sortByTime(frame *data.Frame) {
-	n, _ := frame.RowLen()
-	idx := make([]int, n)
+// timeOrder returns the indexes of times in ascending order; equal times keep their order.
+func timeOrder(times []time.Time) []int {
+	idx := make([]int, len(times))
 	for i := range idx {
 		idx[i] = i
 	}
-	tf := frame.Fields[0]
-	sort.SliceStable(idx, func(a, b int) bool {
-		ta, _ := tf.ConcreteAt(idx[a])
-		tb, _ := tf.ConcreteAt(idx[b])
-		return ta.(time.Time).Before(tb.(time.Time))
-	})
-	for _, f := range frame.Fields {
-		vals := make([]interface{}, n)
-		for i, j := range idx {
-			vals[i] = f.At(j)
-		}
-		for i, v := range vals {
-			f.Set(i, v)
-		}
+	sort.SliceStable(idx, func(a, b int) bool { return times[idx[a]].Before(times[idx[b]]) })
+	return idx
+}
+
+// permute returns s reordered by order.
+func permute[T any](s []T, order []int) []T {
+	out := make([]T, len(order))
+	for i, j := range order {
+		out[i] = s[j]
 	}
+	return out
 }
 
 // inferKind maps an SLS SQL column type to a field kind; when the type is missing or unknown it
@@ -620,11 +619,11 @@ func buildVolumeFrames(rows []map[string]string, loc *time.Location) (data.Frame
 	frames := make(data.Frames, 0, len(levels))
 	for _, l := range levels {
 		s := byLevel[l]
+		order := timeOrder(s.times)
 		f := data.NewFrame("",
-			data.NewField("time", nil, s.times),
-			data.NewField("count", data.Labels{"level": l}, s.counts),
+			data.NewField("time", nil, permute(s.times, order)),
+			data.NewField("count", data.Labels{"level": l}, permute(s.counts, order)),
 		)
-		sortByTime(f)
 		f.Meta = &data.FrameMeta{Type: data.FrameTypeTimeSeriesMulti}
 		frames = append(frames, f)
 	}

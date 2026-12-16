@@ -189,7 +189,12 @@ export function toggleWhereFilter(query: string, expr: string, value: string, ne
   }
   const strip = (q: string, clause: string) => {
     const i = indexOfClause(q, clause);
-    return i < 0 ? q : (q.slice(0, i) + q.slice(i + clause.length)).replace(/\s{2,}/g, ' ').trim();
+    if (i < 0) {
+      return q;
+    }
+    const before = q.slice(0, i).trimEnd();
+    const after = q.slice(i + clause.length).trimStart();
+    return before && after ? `${before} ${after}` : before || after;
   };
   if (indexOfClause(query, wanted) >= 0) {
     return strip(query, wanted) || '*';

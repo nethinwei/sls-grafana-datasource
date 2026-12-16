@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -54,26 +55,18 @@ type datasource struct {
 func newDatasource(_ context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
 	cfg, err := loadSettings(s)
 	if err != nil {
-		// Still create the instance so that health check and queries can report the problem.
-		log.DefaultLogger.Warn("invalid data source settings", "error", err)
-		ds := &datasource{cfgErr: err}
-		ds.resources = newResourceHandler(ds)
-		return ds, nil
+		return invalidDatasource(err), nil
 	}
 	credentials := cfg.credentials()
-	client := sls.CreateNormalInterfaceV2(cfg.Endpoint, credentials)
-	client.SetUserAgent(userAgent)
-	client.SetRetryTimeout(retryTimeout)
-	if c, ok := client.(*sls.Client); ok {
-		c.RequestTimeOut = requestTimeout
-	}
+	client := newSLSClient(cfg.Endpoint, credentials)
 	if cfg.Region != "" {
 		client.SetAuthVersion(sls.AuthV4)
 		client.SetRegion(cfg.Region)
 	}
 	project, err := sls.NewLogProjectV2(cfg.Project, cfg.Endpoint, credentials)
 	if err != nil {
-		return nil, err
+		_ = client.Close()
+		return invalidDatasource(err), nil
 	}
 	project = project.WithRequestTimeout(requestTimeout).WithRetryTimeout(retryTimeout)
 	project.UserAgent = userAgent
@@ -85,6 +78,34 @@ func newDatasource(_ context.Context, s backend.DataSourceInstanceSettings) (ins
 	ds := &datasource{cfg: cfg, client: client, project: project}
 	ds.resources = newResourceHandler(ds)
 	return ds, nil
+}
+
+// sdkIdleConnTimeout is the SDK's own idle timeout of pooled connections (defaultHTTPIdleTimeout).
+const sdkIdleConnTimeout = 55 * time.Second
+
+// newSLSClient creates the SLS client. The SDK creates the client's HTTP client and timeouts on the
+// first request without a lock, so concurrent first requests (a field catalog and a logstore list)
+// would race on them: they are set here, as the SDK sets them.
+func newSLSClient(endpoint string, credentials sls.CredentialsProvider) sls.ClientInterface {
+	client := sls.CreateNormalInterfaceV2(endpoint, credentials)
+	client.SetUserAgent(userAgent)
+	client.SetRetryTimeout(retryTimeout)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.IdleConnTimeout = sdkIdleConnTimeout
+	client.SetHTTPClient(&http.Client{Transport: transport, Timeout: requestTimeout})
+	if c, ok := client.(*sls.Client); ok {
+		c.RequestTimeOut = requestTimeout
+	}
+	return client
+}
+
+// invalidDatasource is the instance of a data source whose settings cannot be used: it is still
+// created so that the health check and queries can report the problem.
+func invalidDatasource(err error) *datasource {
+	log.DefaultLogger.Warn("invalid data source settings", "error", err)
+	ds := &datasource{cfgErr: err}
+	ds.resources = newResourceHandler(ds)
+	return ds
 }
 
 func (ds *datasource) Dispose() {
@@ -155,6 +176,8 @@ func (ds *datasource) runQuery(ctx context.Context, q backend.DataQuery, fromAle
 	if err != nil {
 		return errorResponse(err)
 	}
+	// Before the ad hoc filters, which are already written with SLS names.
+	query = searchRenamed(query, &ds.cfg.view)
 	var skipped []string
 	if len(m.AdhocFilters) > 0 {
 		cat, err := ds.catalog(ctx, logstore)
@@ -196,14 +219,27 @@ const (
 	logstoreKey     = "logstore"
 )
 
-// describeFilters learns what the rules produced in a logs frame, then replaces that internal meta
-// with a filter descriptor per field.
-func (ds *datasource) describeFilters(ctx context.Context, logstore string, frame *data.Frame) {
-	ds.learnFields(logstore, frame)
+// describeWait bounds how long a logs query waits for the field catalog before describing its
+// filters. A fetch still running goes on in the background and serves the next queries; until then
+// fields are described without it (as indexed, unless results said otherwise).
+const describeWait = 2 * time.Second
+
+// catalogForDescribe returns the field catalog of a logstore, waiting at most describeWait for it;
+// nil when it is not available in time.
+func (ds *datasource) catalogForDescribe(ctx context.Context, logstore string) *catalog {
+	ctx, cancel := context.WithTimeout(ctx, describeWait)
+	defer cancel()
 	cat, err := ds.catalog(ctx, logstore)
 	if err != nil {
 		log.DefaultLogger.Debug("field catalog unavailable, describing filters without it", "error", err)
 	}
+	return cat
+}
+
+// describeFilters learns what the rules produced in a logs frame (produced), then sets the frame's
+// filter descriptor for each of its fields. cat may be nil.
+func (ds *datasource) describeFilters(logstore string, frame *data.Frame, produced ruleFields, cat *catalog) {
+	ds.learnFields(logstore, produced)
 	learned := ds.learnedFields(logstore)
 	out := make(map[string]*filterDescriptor, len(frame.Fields))
 	for _, f := range frame.Fields {
@@ -217,7 +253,14 @@ func (ds *datasource) describeFilters(ctx context.Context, logstore string, fram
 			out[f.Name] = nil
 			continue
 		}
-		out[f.Name] = &filterDescriptor{Key: t.name, Expr: t.expr, Search: t.indexed && t.name != ""}
+		d := &filterDescriptor{Key: t.name, Expr: t.expr, Search: t.indexed && t.name != ""}
+		// A renamed field is written under the name shown (service: "api"); searchRenamed turns it
+		// back into the SLS name. Writing the SLS name could clash with another field shown under
+		// that name (lane renamed to req_lane while __tag__:_namespace_ is shown as lane).
+		if d.Key != "" && ds.cfg.view.slsNames[f.Name] == d.Key {
+			d.Key = f.Name
+		}
+		out[f.Name] = d
 	}
 	if frame.Meta == nil {
 		frame.Meta = &data.FrameMeta{}
@@ -228,13 +271,10 @@ func (ds *datasource) describeFilters(ctx context.Context, logstore string, fram
 // maxLearnedFields bounds the fields remembered per logstore; past it the memory starts over.
 const maxLearnedFields = 5000
 
-// learnFields remembers what a logs frame of a logstore says about the fields rules produced (see
-// buildLogsFrame), for filters on fields the catalog's sample missed.
-func (ds *datasource) learnFields(logstore string, frame *data.Frame) {
-	custom, _ := frame.Meta.Custom.(map[string]any)
-	names, _ := custom[grafanaOnlyFieldsKey].([]string)
-	exprs, _ := custom[fieldExprsKey].(map[string]string)
-	if len(names) == 0 && len(exprs) == 0 {
+// learnFields remembers what the rules produced in a result of a logstore (see buildLogsFrame), for
+// filters on fields the catalog's sample missed.
+func (ds *datasource) learnFields(logstore string, produced ruleFields) {
+	if len(produced) == 0 {
 		return
 	}
 	ds.learnedMu.Lock()
@@ -243,14 +283,11 @@ func (ds *datasource) learnFields(logstore string, frame *data.Frame) {
 		ds.learned = map[string]map[string]string{}
 	}
 	m := ds.learned[logstore]
-	if m == nil || len(m)+len(names)+len(exprs) > maxLearnedFields {
+	if m == nil || len(m)+len(produced) > maxLearnedFields {
 		m = map[string]string{}
 		ds.learned[logstore] = m
 	}
-	for _, n := range names {
-		m[n] = ""
-	}
-	for n, e := range exprs {
+	for n, e := range produced {
 		m[n] = e
 	}
 }
@@ -330,8 +367,9 @@ func (ds *datasource) execute(ctx context.Context, logstore, query string, m *qu
 				}
 			}
 		}
-		frame = buildLogsFrame(logs, keys, &ds.cfg.view)
-		ds.describeFilters(ctx, logstore, frame)
+		var produced ruleFields
+		frame, produced = buildLogsFrame(logs, keys, &ds.cfg.view)
+		ds.describeFilters(logstore, frame, produced, ds.catalogForDescribe(ctx, logstore))
 	}
 
 	if fromAlert {
@@ -342,13 +380,8 @@ func (ds *datasource) execute(ctx context.Context, logstore, query string, m *qu
 			}
 		}
 	}
-	if frame.Meta == nil {
-		frame.Meta = &data.FrameMeta{}
-	}
-	frame.Meta.ExecutedQueryString = fmt.Sprintf("logstore: %s\nfrom: %s\nto: %s\nquery: %s",
-		logstore, tr.From.UTC().Format(time.RFC3339Nano), tr.To.UTC().Format(time.RFC3339Nano), req.Query)
-	frame.Meta.Stats = queryStats(metas)
-	frame.Meta.Notices = queryNotices(metas)
+	annotateFrame(frame, fmt.Sprintf("logstore: %s\nfrom: %s\nto: %s\nquery: %s",
+		logstore, tr.From.UTC().Format(time.RFC3339Nano), tr.To.UTC().Format(time.RFC3339Nano), req.Query), metas)
 	return frame, nil
 }
 
@@ -419,7 +452,7 @@ func queryStats(metas []sls.GetLogsV3ResponseMeta) []data.QueryStat {
 func queryNotices(metas []sls.GetLogsV3ResponseMeta) []data.Notice {
 	var notices []data.Notice
 	for _, m := range metas {
-		if m.Progress != "" && m.Progress != "Complete" {
+		if incomplete(m) {
 			notices = append(notices, data.Notice{
 				Severity: data.NoticeSeverityWarning,
 				Text:     "SLS returned incomplete results (progress: " + m.Progress + "). Narrow the time range, or enable Dedicated SQL (powerSql) for heavy queries.",
@@ -429,11 +462,13 @@ func queryNotices(metas []sls.GetLogsV3ResponseMeta) []data.Notice {
 		}
 	}
 	// SLS reports limited=100 for every SQL without LIMIT; only worth a notice when it actually cut rows.
-	if m := metas[0]; m.HasSQL && m.Limited > 0 && m.Count >= m.Limited {
-		notices = append(notices, data.Notice{
-			Severity: data.NoticeSeverityInfo,
-			Text:     fmt.Sprintf("SQL without LIMIT returns at most %d rows; add LIMIT to get more.", m.Limited),
-		})
+	if len(metas) > 0 {
+		if m := metas[0]; m.HasSQL && m.Limited > 0 && m.Count >= m.Limited {
+			notices = append(notices, data.Notice{
+				Severity: data.NoticeSeverityInfo,
+				Text:     fmt.Sprintf("SQL without LIMIT returns at most %d rows; add LIMIT to get more.", m.Limited),
+			})
+		}
 	}
 	return notices
 }

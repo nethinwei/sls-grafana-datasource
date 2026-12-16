@@ -182,4 +182,15 @@ describe('catalog requests', () => {
     await ds.getTagKeys({ queries: [{ refId: 'A', logstore: 'other' }], filters: [] } as never);
     expect(post).toHaveBeenCalledTimes(2); // an empty catalog is asked again
   });
+
+  it('shares one catalog for the default logstore however it is named', async () => {
+    const ds = new SLSDataSource(settings, passthrough);
+    const post = jest.fn().mockResolvedValue({ fields: [{ name: 'level', slsName: 'level' }], indexKnown: true });
+    ds.postResource = post as never;
+    await ds.getCatalog('default-ls');
+    await ds.getCatalog();
+    await ds.getCatalog('$unresolved');
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenLastCalledWith('api/catalog', { refresh: false });
+  });
 });

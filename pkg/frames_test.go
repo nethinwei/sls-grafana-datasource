@@ -34,7 +34,7 @@ func TestBuildLogsFrame(t *testing.T) {
 			"__tag__:__hostname__": "host-a", "level": "ERROR", "msg": `pay "failed"`, "code": "12001"},
 		{"__time__": "1700000001", "level": "WARN", "msg": "slow", "channel": "coda", "error": ""},
 	}
-	f := buildLogsFrame(logs, nil, testView(nil, nil, true))
+	f := logsFrame(logs, nil, testView(nil, nil, true))
 
 	if f.Meta.PreferredVisualization != data.VisTypeLogs {
 		t.Errorf("preferred visualisation = %q", f.Meta.PreferredVisualization)
@@ -56,7 +56,7 @@ func TestBuildLogsFrame(t *testing.T) {
 		t.Errorf("mismatched field lengths: %v", err)
 	}
 	// Stable column order across calls.
-	again := buildLogsFrame(logs, nil, testView(nil, nil, true))
+	again := logsFrame(logs, nil, testView(nil, nil, true))
 	if a, b := fieldNames(f), fieldNames(again); len(a) != len(b) {
 		t.Fatal("column count changed")
 	} else {
@@ -171,7 +171,7 @@ func TestLogsFrameIDAndLevel(t *testing.T) {
 		{"__time__": "1700000000", "severity": "WARN", "msg": "same"},
 		{"__time__": "1700000000", "severity": "WARN", "msg": "same"},
 	}
-	f := buildLogsFrame(logs, nil, testViewLevel("severity"))
+	f := logsFrame(logs, nil, testViewLevel("severity"))
 	ids := field(t, f, "id")
 	if ids.At(0) != "P-1/0|abc|9|8" {
 		t.Errorf("id from pack = %v", ids.At(0))
@@ -187,7 +187,7 @@ func TestLogsFrameIDAndLevel(t *testing.T) {
 		t.Errorf("message = %q", got)
 	}
 	// With the default level field no copy is added.
-	if g := buildLogsFrame(logs[:1], nil, testView(nil, nil, true)); len(fieldNames(g)) == len(fieldNames(f)) {
+	if g := logsFrame(logs[:1], nil, testView(nil, nil, true)); len(fieldNames(g)) == len(fieldNames(f)) {
 		for _, n := range fieldNames(g) {
 			if n == "detected_level" {
 				t.Error("detected_level must only be added for a non-default level field")
@@ -225,6 +225,12 @@ func TestBuildVolumeFrames(t *testing.T) {
 }
 
 // testView compiles a logs config: rules nil means the defaults.
+// logsFrame is buildLogsFrame without the fields the rules produced.
+func logsFrame(logs []map[string]string, keys [][]string, view *logsView) *data.Frame {
+	f, _ := buildLogsFrame(logs, keys, view)
+	return f
+}
+
 func testView(rules []fieldRule, lineFields []string, lineRest bool) *logsView {
 	cfg := logsConfig{}
 	if rules != nil {
@@ -256,7 +262,7 @@ func TestLogsFrameFieldRules(t *testing.T) {
 		fieldRule{Type: "extract", From: "__tag__:__path__", To: "service.name", Pattern: `/logs/(.+)\.log`},
 		fieldRule{Type: "drop", Field: "__topic__"},
 	)
-	f := buildLogsFrame(logs, nil, testView(rules, []string{"host.name", "host.ip", "missing"}, true))
+	f := logsFrame(logs, nil, testView(rules, []string{"host.name", "host.ip", "missing"}, true))
 
 	names := map[string]bool{}
 	for _, n := range fieldNames(f) {
@@ -285,7 +291,7 @@ func TestLogsFrameFieldRules(t *testing.T) {
 	}
 
 	// lineRest off: only the listed fields.
-	only := buildLogsFrame(logs, nil, testView(rules, []string{"msg", "host.name"}, false))
+	only := logsFrame(logs, nil, testView(rules, []string{"msg", "host.name"}, false))
 	if got := field(t, only, "message").At(0); got != `msg="a" host.name="web-1"` {
 		t.Errorf("line without rest = %q", got)
 	}
@@ -296,7 +302,7 @@ func TestDefaultRulesBuildTheTimestamp(t *testing.T) {
 		{"__time__": "1700000000", "__time_ns_part__": "123456789", "msg": "a"},
 		{"__time__": "1700000001", "msg": "no nanoseconds from this collector"},
 	}
-	f := buildLogsFrame(logs, nil, testView(nil, nil, true))
+	f := logsFrame(logs, nil, testView(nil, nil, true))
 	for _, n := range fieldNames(f) {
 		if n == "__time__" || n == "__time_ns_part__" || n == "timestamp" {
 			t.Errorf("%s should not be a column with the default rules", n)
@@ -308,14 +314,14 @@ func TestDefaultRulesBuildTheTimestamp(t *testing.T) {
 	}
 
 	// No rules at all: the raw fields stay and the row time falls back to __time__ (seconds).
-	none := buildLogsFrame(logs, nil, testView([]fieldRule{}, nil, true))
+	none := logsFrame(logs, nil, testView([]fieldRule{}, nil, true))
 	if got := field(t, none, "time").At(0).(time.Time); !got.Equal(time.Unix(1700000000, 0)) {
 		t.Errorf("fallback time = %v", got)
 	}
 	field(t, none, "__time_ns_part__")
 
 	// A time rule can also write a visible field, e.g. a normalised timestamp for the line.
-	visible := buildLogsFrame(logs, nil, testView(append(append([]fieldRule{}, defaultFieldRules[0]),
+	visible := logsFrame(logs, nil, testView(append(append([]fieldRule{}, defaultFieldRules[0]),
 		fieldRule{Type: "time", From: "__time__", Nanos: "__time_ns_part__", To: "log.time"}), []string{"log.time"}, false))
 	if got := field(t, visible, "message").At(0); got != `log.time="2023-11-14T22:13:20.123456789Z"` {
 		t.Errorf("line = %q", got)
@@ -333,13 +339,13 @@ func TestLogsLineKeepsSLSOrder(t *testing.T) {
 		fieldRule{Type: "rename", From: "svc_host", To: "service.host"},
 		fieldRule{Type: "rename", From: "order_id", To: "service_name"}, // onto an own field: shown once
 	)
-	f := buildLogsFrame(logs, keys, testView(rules, []string{"host.name"}, true))
+	f := logsFrame(logs, keys, testView(rules, []string{"host.name"}, true))
 	want := `host.name="app-host" msg="paid" service_name="pay" service.host="h"`
 	if got := field(t, f, "message").At(0).(string); got != want {
 		t.Errorf("line = %q\nwant   %q", got, want)
 	}
 	// Listing the level field puts it back.
-	f = buildLogsFrame(logs, keys, testView(rules, []string{"level"}, false))
+	f = logsFrame(logs, keys, testView(rules, []string{"level"}, false))
 	if got := field(t, f, "message").At(0).(string); got != `level="INFO"` {
 		t.Errorf("line = %q", got)
 	}
@@ -382,7 +388,7 @@ func TestLogsLineExclude(t *testing.T) {
 	cfg := logsConfig{}
 	cfg.Line.Fields, cfg.Line.Rest, cfg.Line.Exclude = []string{"msg", "source"}, &rest, []string{"source"}
 	v := compileLogsView(cfg)
-	f := buildLogsFrame(logs, keys, &v)
+	f := logsFrame(logs, keys, &v)
 	if got := field(t, f, "message").At(0).(string); got != `msg="paid" order_id="TP1"` {
 		t.Errorf("line = %q", got)
 	}

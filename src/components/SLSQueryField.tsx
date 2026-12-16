@@ -26,22 +26,48 @@ interface Props {
   /** Called when the editor loses focus or the user presses Shift+Enter. */
   onChange: (value: string) => void;
   onRunQuery?: () => void;
+  /** Minimum height in px; grows automatically with content up to maxHeight. */
   height?: number;
+  maxHeight?: number;
   /** Field catalog of the logstore: completion and hints on fields. */
   catalog?: Catalog;
 }
 
 const MARKER_OWNER = 'sls-fields';
+const DEFAULT_MAX_HEIGHT = 240;
 
-/** SLS search / SPL / SQL editor with syntax highlighting and completion. */
-export function SLSQueryField({ value, onChange, onRunQuery, height = 80, catalog }: Props) {
+/** SLS search / SPL / SQL editor with syntax highlighting, completion and auto-sizing height. */
+export function SLSQueryField({
+  value,
+  onChange,
+  onRunQuery,
+  height = 80,
+  maxHeight = DEFAULT_MAX_HEIGHT,
+  catalog,
+}: Props) {
   // The Shift+Enter command is registered once on mount; read the latest callbacks through refs.
   const latest = useRef({ onChange, onRunQuery });
   useEffect(() => {
     latest.current = { onChange, onRunQuery };
   }, [onChange, onRunQuery]);
 
+  const [editorHeight, setEditorHeight] = useState(height);
   const [editor, setEditor] = useState<{ ed: monacoTypes.editor.IStandaloneCodeEditor; monaco: Monaco }>();
+
+  useEffect(() => {
+    const ed = editor?.ed;
+    if (!ed) {
+      return;
+    }
+    const syncHeight = () => {
+      const content = ed.getContentHeight();
+      setEditorHeight(Math.max(height, Math.min(maxHeight, content + 12)));
+    };
+    syncHeight();
+    const sub = ed.onDidContentSizeChange(syncHeight);
+    return () => sub.dispose();
+  }, [editor, height, maxHeight]);
+
   useEffect(() => {
     const model = editor?.ed.getModel();
     if (!editor || !model) {
@@ -94,7 +120,7 @@ export function SLSQueryField({ value, onChange, onRunQuery, height = 80, catalo
     <CodeEditor
       value={value}
       language={slsLanguageDefinition.id}
-      height={height}
+      height={editorHeight}
       showLineNumbers={false}
       showMiniMap={false}
       onBlur={onChange}

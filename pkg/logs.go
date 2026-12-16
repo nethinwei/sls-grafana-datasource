@@ -56,9 +56,9 @@ func (ds *datasource) logsContext(ctx context.Context, logstore string, p *conte
 	for i, r := range rows {
 		logs[i], keys[i] = r.log, r.keys
 	}
-	frame := buildLogsFrame(logs, keys, &ds.cfg.view)
+	frame, produced := buildLogsFrame(logs, keys, &ds.cfg.view)
 	keepOrder(frame, p.Direction == "forward")
-	ds.describeFilters(ctx, logstore, frame)
+	ds.describeFilters(logstore, frame, produced, ds.catalogForDescribe(ctx, logstore))
 	frame.Meta.ExecutedQueryString = fmt.Sprintf("logstore: %s\nGetContextLogs pack_id=%s pack_meta=%s back_lines=%d forward_lines=%d",
 		logstore, p.PackID, p.PackMeta, back, forward)
 	return data.Frames{frame}, nil
@@ -83,8 +83,13 @@ func levelColumn(view *logsView, cat *catalog) string {
 // SQL and SPL statements have no volume: SPL filters cannot be combined with this SQL, and SQL
 // results are not logs.
 func (ds *datasource) logsVolume(ctx context.Context, logstore, query string, q backend.DataQuery) (data.Frames, error) {
-	if strings.Contains(query, "|") {
-		return data.Frames{}, nil
+	if _, rest := splitStatement(query); rest != "" {
+		// The frontend asks for the volume of search statements only, so the pipe comes from
+		// dashboard filters that needed SPL (fields without an index, flattened JSON).
+		f := data.NewFrame("")
+		f.Meta = &data.FrameMeta{Type: data.FrameTypeTimeSeriesMulti, Notices: []data.Notice{{Severity: data.NoticeSeverityInfo,
+			Text: "Logs volume is not available when a filter needs SPL (| where), e.g. on a field without an index: SQL cannot follow SPL."}}}
+		return data.Frames{f}, nil
 	}
 	var cat *catalog // nil when the index and the sample are unreadable
 	if c, err := ds.catalog(ctx, logstore); err == nil {
@@ -158,14 +163,19 @@ func errorText(err error) string {
 	return msg
 }
 
+func annotateFrame(f *data.Frame, executedQuery string, metas []sls.GetLogsV3ResponseMeta) {
+	if f.Meta == nil {
+		f.Meta = &data.FrameMeta{}
+	}
+	f.Meta.ExecutedQueryString = executedQuery
+	f.Meta.Stats = queryStats(metas)
+	f.Meta.Notices = append(f.Meta.Notices, queryNotices(metas)...)
+}
+
 func annotate(frames data.Frames, logstore, query string, metas []sls.GetLogsV3ResponseMeta) {
+	executed := fmt.Sprintf("logstore: %s\nquery: %s", logstore, query)
 	for _, f := range frames {
-		if f.Meta == nil {
-			f.Meta = &data.FrameMeta{}
-		}
-		f.Meta.ExecutedQueryString = fmt.Sprintf("logstore: %s\nquery: %s", logstore, query)
-		f.Meta.Stats = queryStats(metas)
-		f.Meta.Notices = queryNotices(metas)
+		annotateFrame(f, executed, metas)
 	}
 }
 

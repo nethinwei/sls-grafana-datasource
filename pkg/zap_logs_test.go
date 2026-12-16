@@ -21,7 +21,7 @@ func firstValue(t *testing.T, logs []map[string]string, cfg logsConfig, field st
 	if len(view.problems) > 0 {
 		t.Fatal(view.problems)
 	}
-	for _, fd := range buildLogsFrame(logs, nil, &view).Fields {
+	for _, fd := range logsFrame(logs, nil, &view).Fields {
 		if fd.Name != field || fd.Len() == 0 {
 			continue
 		}

@@ -13,6 +13,7 @@ import {
   type DataSourceWithSupplementaryQueriesSupport,
   type DataSourceWithToggleableQueryFiltersSupport,
   dateTime,
+  LoadingState,
   type LogRowContextOptions,
   LogRowContextQueryDirection,
   type LogRowModel,
@@ -26,10 +27,18 @@ import {
   type ToggleFilterAction,
 } from '@grafana/data';
 import { DataSourceWithBackend, getTemplateSrv, type TemplateSrv } from '@grafana/runtime';
-import { lastValueFrom, type Observable, tap } from 'rxjs';
+import { lastValueFrom, merge, type Observable, of, tap } from 'rxjs';
 
 import { VariableQueryEditor } from './components/VariableQueryEditor';
-import { addStringFilter, hasFieldFilter, hasWhereFilter, toggleFieldFilter, toggleWhereFilter } from './queryModify';
+import {
+  addStringFilter,
+  hasFieldFilter,
+  hasWhereFilter,
+  splitStatement,
+  toggleFieldFilter,
+  toggleWhereFilter,
+} from './queryModify';
+import { tailQuery } from './streaming';
 import { interpolateLogstore, interpolateQuery } from './templating';
 import {
   type Catalog,
@@ -52,7 +61,7 @@ interface CatalogEntry {
 
 /** A search or SPL statement without SQL returns logs; only plain search has a volume histogram. */
 function isPlainSearch(query: SLSQuery): boolean {
-  return !query.queryType && !(query.query ?? '').includes('|');
+  return !query.queryType && splitStatement(query.query ?? '').rest === '';
 }
 
 /** Default SQL for new panels and alert rules: event count over time. */
@@ -70,6 +79,10 @@ export class SLSDataSource
   readonly defaultLogstore: string;
   readonly project: string;
   readonly levelField: string;
+  /** Explore's Live button: follows new logs with SLS consumption (see streaming.ts). */
+  readonly liveTail: boolean;
+  /** SLS reads log context by lines (GetContextLogs), not by a time window. */
+  readonly supportsAdjustableWindow = false;
   /** Field catalogs per logstore ('' = default), see getCatalog. */
   private readonly catalogs = new Map<string, CatalogEntry>();
   /**
@@ -86,6 +99,12 @@ export class SLSDataSource
     this.defaultLogstore = settings.jsonData.logstore ?? '';
     this.project = settings.jsonData.project ?? '';
     this.levelField = settings.jsonData.logs?.levelField || 'level';
+    this.liveTail = Boolean(settings.jsonData.liveTail);
+    // plugin.json declares streaming for the plugin; Explore shows the Live button per data source
+    // from meta.streaming, so a data source without live tail turns it off.
+    if (!this.liveTail) {
+      this.meta = { ...this.meta, streaming: false };
+    }
     this.variables = new SLSVariableSupport(this);
   }
 
@@ -97,13 +116,13 @@ export class SLSDataSource
    * all read it. Cached for a few minutes; refresh after changing the index.
    */
   getCatalog(logstore?: string, refresh = false): Promise<Catalog> {
-    const key = logstore ?? '';
+    const key = this.catalogLogstore(logstore);
     const hit = this.catalogs.get(key);
     if (hit && !refresh && Date.now() - hit.at < CATALOG_TTL_MS) {
       return hit.promise;
     }
     const entry: CatalogEntry = { at: Date.now(), promise: Promise.resolve({ fields: [], indexKnown: false }) };
-    entry.promise = this.postResource<Partial<Catalog>>('api/catalog', { logstore, refresh }).then(
+    entry.promise = this.postResource<Partial<Catalog>>('api/catalog', { logstore: key || undefined, refresh }).then(
       (c) => {
         entry.value = { fields: c.fields ?? [], indexKnown: Boolean(c.indexKnown), message: c.message };
         if (!entry.value.fields.length) {
@@ -132,8 +151,30 @@ export class SLSDataSource
     return resolved === this.defaultLogstore ? '' : resolved;
   }
 
+  /**
+   * The logstore whose field catalog a query uses, as a cache key: '' for the default logstore, also
+   * when a variable cannot be resolved here (outside a dashboard).
+   */
+  catalogLogstore(logstore?: string): string {
+    const resolved = this.resolveLogstore(logstore);
+    return resolved.startsWith('$') ? '' : resolved;
+  }
+
   query(request: DataQueryRequest<SLSQuery>): Observable<DataQueryResponse> {
-    return super.query(request).pipe(tap((res) => res.data?.forEach((frame) => this.learnFields(frame))));
+    if (request.liveStreaming && this.liveTail) {
+      const targets = request.targets
+        .filter((q) => !q.hide && !q.queryType)
+        .map((q) => this.applyTemplateVariables(q, request.scopedVars, request.filters));
+      if (!targets.length) {
+        return of({ data: [], state: LoadingState.Done });
+      }
+      return merge(...targets.map((q) => tailQuery(this.uid, q))).pipe(tap((res) => this.learnResponse(res)));
+    }
+    return super.query(request).pipe(tap((res) => this.learnResponse(res)));
+  }
+
+  private learnResponse(res: DataQueryResponse) {
+    res.data?.forEach((frame) => this.learnFields(frame));
   }
 
   private learnFields(frame: DataFrame) {
@@ -173,10 +214,6 @@ export class SLSDataSource
     delete out.adhocFilters;
     if (filters?.length && query.queryType !== QUERY_TYPE_LOGS_CONTEXT) {
       out.adhocFilters = filters;
-    }
-    if (!query.queryType) {
-      // Field filters (➕ / ➖) need the catalog synchronously: load it with the first query.
-      this.getCatalog(this.resolveLogstore(out.logstore) || undefined).catch(() => undefined);
     }
     return out;
   }
@@ -269,10 +306,10 @@ export class SLSDataSource
     return logstores.size === 1 && only ? only : undefined;
   }
 
-  /** Filterable fields: SLS fields under their Grafana names, without SLS meta fields. */
+  /** Filterable fields: SLS fields and flattened JSON fields under their Grafana names, without SLS meta fields. */
   async getTagKeys(options?: DataSourceGetTagKeysOptions<SLSQuery>): Promise<MetricFindValue[]> {
     const catalog = await this.getCatalog(this.filterLogstore(options?.queries));
-    return catalog.fields.filter((f) => f.slsName && !f.name.startsWith('__')).map((f) => ({ text: f.name }));
+    return catalog.fields.filter((f) => (f.slsName || f.expr) && !f.name.startsWith('__')).map((f) => ({ text: f.name }));
   }
 
   /** Most frequent values of a field, restricted by the other filters. */

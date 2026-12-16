@@ -53,6 +53,7 @@ SQL 查询的帧见 1.1。
 | 日志上下文 | `getLogRowContext`、`getLogRowContextQuery` | GetContextLogs：`pack_id`、`pack_meta`、前后各最多 100 行 | 日志查询自动在末尾追加 `\|with_pack_meta`，取回上下文需要的两个字段。没有 pack_id 的日志不显示上下文入口。`supportsAdjustableWindow = false`，因为 SLS 的上下文按行数取，不按时间窗口 |
 | 日志量直方图 | `getSupplementaryQueries` / `getSupplementaryRequest`（LogsVolume） | SQL：`<检索> \| select __time__ - __time__ % N as t, level, count(*) group by t, level`；退路是 GetHistograms，只有总数 | 按级别每个分组一条序列，number 字段带 `labels{level}`，refId 加 `log-volume-` 前缀。级别字段没建统计时，退回 GetHistograms 显示总量 |
 | 在 SLS 控制台打开 | 数据链接 / 面板菜单 | 控制台 URL：`queryString` 用 base64 编码，带时间范围 | 沿用现有的 gotoSLS，并带上当前查询和时间范围 |
+| Live tail（v0.4.0） | `plugin.json` 的 `streaming`、`StreamHandler`（`SubscribeStream`、`RunStream`），前端经 Grafana Live 订阅 | 消费接口：ListShards、GetCursor、带 SPL 的 PullLogs | SLS 没有推送接口，后端按分片每秒拉取一次（`pkg/tail.go`），检索转成 SPL 在服务端过滤（`pkg/tailspl.go`）。帧与查询结果一样经规则处理，并在 schema 的 `meta.custom.filterFields` 中带上过滤描述，所以 ➕/➖ 与查询结果一致 |
 
 ### 1.4 变量与查询编辑器
 
@@ -92,7 +93,7 @@ jsonData.logs ──compileLogsView──► logsView（每个数据源实例编
 
 扩展方式：
 
-- **字段如何被筛选**：只由后端决定（`filterTarget`）。改名的字段换回 SLS 名；有索引的字段用检索，没有索引的用 SPL `| where`；`json` 展开的字段用 `coalesce("名", json_extract_scalar(...))`，同时匹配采集端已展开的存储；其余规则产生的字段不能筛选。看板筛选在后端直接翻译；Explore 的 ➕/➖ 必须在前端同步改写查询，所以每个日志结果帧在 `meta.custom.filterFields` 里带上每个字段的筛选描述（SLS 名、SPL 表达式、是否用检索），前端只查表、不推导。两边都要把条件写成 SLS 语法（语句切分、`and` 拼接、检索与 where 条件的转义），这部分由 `testdata/filter-syntax.json` 的共享用例约束，Go 与 Jest 测试都跑这组用例，保证逐字一致。
+- **字段如何被筛选**：只由后端决定（`filterTarget`）。改名的字段换回 SLS 名；有索引的字段用检索，没有索引的用 SPL `| where`；`json` 展开的字段用 `coalesce("名", json_extract_scalar(...))`，同时匹配采集端已展开的存储；其余规则产生的字段不能筛选。看板筛选在后端直接翻译；Explore 的 ➕/➖ 必须在前端同步改写查询，所以每个日志结果帧（包括日志上下文与 Live tail 的帧）在 `meta.custom.filterFields` 里带上每个字段的筛选描述（SLS 名、SPL 表达式、是否用检索），前端只查表、不推导。两边都要把条件写成 SLS 语法（语句切分、`and` 拼接、检索与 where 条件的转义），这部分由 `testdata/filter-syntax.json` 的共享用例约束，Go 与 Jest 测试都跑这组用例，保证逐字一致。
 - **新增规则类型**：在 `ruleTypes` 中注册构造函数，实现 `apply` 与 `describe`；前端在 `FieldRuleType` 和 `RULE_SCHEMAS` 各加一项。日志行、补全、字段浏览和筛选随 `describe` 自动生效。
 - **新增字段角色**（像级别字段、时间字段这样有特殊含义的字段）：在 `logsConfig` 与 `logsView` 中加一项，在用到它的地方读取。
 - **字段目录增加属性**（例如字段的取值基数）：在 `catalogField` 中加字段，在 `buildCatalog` 中填充，前端直接使用。
@@ -131,7 +132,6 @@ jsonData.logs ──compileLogsView──► logsView（每个数据源实例编
 
 - **Logs Drilldown**：Grafana 只为 Loki 提供。
 - **Tempo trace → logs**：Grafana 只支持固定几种日志数据源。日志 → 链路沿用字段链接，链路 → 日志沿用「链路详情」看板。
-- **实时追踪**：SLS 没有流式推送接口。
 - **Group by**（`getGroupByKeys`）：对日志查询意义不大，以后需要再加。
 - **PDC / secure socks proxy**：用不到；阿里云 SDK 也不走 Grafana 的 httpclient。
 - **签名与上架 grafana.com**：需要换插件 ID，等于发布一个新插件。
@@ -158,4 +158,4 @@ jsonData.logs ──compileLogsView──► logsView（每个数据源实例编
 2. **SLS SDK 不支持取消**：取消只能让 Grafana 不再等待，SLS 那边的查询会继续跑完。
 3. ~~`columnTypes` 的取值~~：已实测（见 1.1）。
 4. ~~改成规范日志帧的影响~~：决定保留旧帧格式（见 1.2），没有破坏性变化。
-5. **字段目录依赖 `log:GetIndex`**：没有这个权限时退回为从最近 100 条日志中归纳字段，此时不知道字段能否检索，编辑器不给索引相关的提示，筛选按有索引处理。取值同理（字段未开启统计时也一样）。样本之外的字段不会出现在候选里。
+5. **字段目录依赖 `log:GetIndex`**：没有这个权限时退回为从最近 100 条日志中归纳字段，此时不知道字段能否检索，编辑器不给索引相关的提示，筛选按有索引处理。取值同理（字段未开启统计时也一样）。样本之外的字段不会出现在候选里。缺少权限的结果缓存 5 分钟；GetIndex 临时失败（5xx、超时、网络）时只缓存 30 秒。日志查询最多等字段目录 2 秒，超时先不用目录描述筛选，目录在后台继续读取。
