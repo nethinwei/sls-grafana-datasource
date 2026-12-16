@@ -67,8 +67,11 @@ func (ds *datasource) withLiveTailCheck(ctx context.Context, res *backend.CheckH
 	}
 	err := func() error {
 		shards, err := call(ctx, func() ([]*sls.Shard, error) { return ds.client.ListShards(ds.cfg.Project, ds.cfg.LogStore) })
-		if err != nil || len(shards) == 0 {
+		if err != nil {
 			return err
+		}
+		if len(shards) == 0 {
+			return errors.New("the logstore has no shards")
 		}
 		cursor, err := call(ctx, func() (string, error) {
 			return ds.client.GetCursor(ds.cfg.Project, ds.cfg.LogStore, shards[0].ShardID, "end")
@@ -84,8 +87,7 @@ func (ds *datasource) withLiveTailCheck(ctx context.Context, res *backend.CheckH
 		return err
 	}()
 	if err != nil {
-		_, _, msg := classifyError(err)
-		res.Message += " Live tail cannot read the logstore: " + msg + liveTailPermissionHint(err)
+		res.Message += " Live tail cannot read the logstore: " + errorText(err) + liveTailPermissionHint(err)
 		return res
 	}
 	res.Message += " Live tail works."
@@ -112,8 +114,7 @@ func unreachable(err error) bool {
 func healthError(msg string, err error) *backend.CheckHealthResult {
 	res := &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: msg}
 	if err != nil {
-		_, _, detail := classifyError(err)
-		res.JSONDetails, _ = json.Marshal(map[string]string{"message": msg, "verboseMessage": detail})
+		res.JSONDetails, _ = json.Marshal(map[string]string{"message": msg, "verboseMessage": errorText(err)})
 	}
 	return res
 }

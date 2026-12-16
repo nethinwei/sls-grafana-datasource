@@ -50,7 +50,7 @@ func TestJSONFlattenLimit(t *testing.T) {
 	}
 	v := compileLogsView(logsConfig{})
 	v.maxFlattened = 20
-	f := buildLogsFrame(logs, nil, &v)
+	f := logsFrame(logs, nil, &v)
 	flattened := 0
 	for _, fl := range f.Fields {
 		if strings.HasPrefix(fl.Name, "counts_") {
@@ -77,9 +77,7 @@ func TestJSONNameClashIsDeterministic(t *testing.T) {
 
 func TestLearnedFieldsPerLogstore(t *testing.T) {
 	ds := &datasource{}
-	f := data.NewFrame("logs")
-	f.Meta = &data.FrameMeta{Custom: map[string]any{fieldExprsKey: map[string]string{"http_method": "e"}}}
-	ds.learnFields("a", f)
+	ds.learnFields("a", ruleFields{"http_method": "e"})
 	if e, ok := ds.learnedFields("a")("http_method"); !ok || e != "e" {
 		t.Errorf("a: %q %v", e, ok)
 	}

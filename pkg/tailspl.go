@@ -78,7 +78,7 @@ func lexSearch(s string) ([]searchToken, error) {
 	for i := 0; i < len(s); {
 		c := s[i]
 		switch {
-		case isSpace(c) || c == '\r':
+		case isSpace(c):
 			i++
 		case c == '"':
 			var b strings.Builder
@@ -107,7 +107,7 @@ func lexSearch(s string) ([]searchToken, error) {
 			}
 		default:
 			j := i
-			for j < len(s) && !isSpace(s[j]) && s[j] != '\r' && !strings.ContainsRune(`"()[]<>=`, rune(s[j])) {
+			for j < len(s) && !isSpace(s[j]) && !strings.ContainsRune(`"()[]<>=`, rune(s[j])) {
 				j++
 			}
 			toks = append(toks, searchToken{text: s[i:j]})

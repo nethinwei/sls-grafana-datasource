@@ -21,9 +21,13 @@ import (
 func fakeSLS(t *testing.T, handle func(n int32, w http.ResponseWriter)) (*datasource, *atomic.Int32) {
 	t.Helper()
 	var n atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handle(n.Add(1), w)
-	}))
+	return fakeSLSServer(t, func(w http.ResponseWriter, _ *http.Request) { handle(n.Add(1), w) }), &n
+}
+
+// fakeSLSServer serves every SLS request (client and project) from handle.
+func fakeSLSServer(t *testing.T, handle http.HandlerFunc) *datasource {
+	t.Helper()
+	srv := httptest.NewServer(handle)
 	t.Cleanup(srv.Close)
 	project, err := sls.NewLogProjectV2("", srv.URL, sls.NewStaticCredentialsProvider("id", "secret", ""))
 	if err != nil {
@@ -31,8 +35,8 @@ func fakeSLS(t *testing.T, handle func(n int32, w http.ResponseWriter)) (*dataso
 	}
 	project = project.WithRequestTimeout(5 * time.Second)
 	view := compileLogsView(logsConfig{})
-	client := sls.CreateNormalInterfaceV2(srv.URL, sls.NewStaticCredentialsProvider("id", "secret", ""))
-	return &datasource{cfg: &settings{LogStore: "ls", view: view, sqlLocation: time.UTC}, project: project, client: client}, &n
+	client := newSLSClient(srv.URL, sls.NewStaticCredentialsProvider("id", "secret", ""))
+	return &datasource{cfg: &settings{LogStore: "ls", view: view, sqlLocation: time.UTC}, project: project, client: client}
 }
 
 func writeLogs(w http.ResponseWriter, progress string, rows ...map[string]string) {
@@ -269,5 +273,15 @@ func TestQuerySearchesRenamedFields(t *testing.T) {
 	}
 	if got, want := sent.Load(), "__tag__:_container_name_: api and level: ERROR | with_pack_meta"; got != want {
 		t.Errorf("query sent = %q, want %q", got, want)
+	}
+}
+
+// Dashboard filters that needed SPL leave no logs volume: say so instead of an empty histogram.
+func TestLogsVolumeExplainsSPLFilters(t *testing.T) {
+	ds := &datasource{cfg: &settings{view: compileLogsView(logsConfig{})}}
+	frames, err := ds.logsVolume(context.Background(), "ls", `level: ERROR | where "cost" = '1'`, backend.DataQuery{})
+	if err != nil || len(frames) != 1 || frames[0].Meta == nil || len(frames[0].Meta.Notices) != 1 ||
+		!strings.Contains(frames[0].Meta.Notices[0].Text, "SPL") {
+		t.Fatalf("frames = %v, err = %v", frames, err)
 	}
 }

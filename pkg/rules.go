@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -466,7 +465,7 @@ func (r jsonRule) apply(t *table, ctx *applyContext) {
 				continue
 			}
 			var obj map[string]any
-			d := json.NewDecoder(bytes.NewReader([]byte(v)))
+			d := json.NewDecoder(strings.NewReader(v))
 			d.UseNumber()
 			if d.Decode(&obj) != nil {
 				continue

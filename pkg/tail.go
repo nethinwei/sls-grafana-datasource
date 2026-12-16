@@ -32,10 +32,12 @@ var (
 )
 
 const (
-	// Log groups per PullLogs call, and the rows sent per tick at most: past it the rest is read on
-	// the next ticks, so a burst is spread instead of dropped.
-	tailGroupsPerPull = 100
-	tailRowsPerTick   = 1000
+	// Log groups per PullLogs call. A cursor moves by whole pulls, so this bounds what one shard adds
+	// to a tick: a collector's log group holds up to a few thousand logs.
+	tailGroupsPerPull = 10
+	// Once a tick has this many rows, the shards not read yet wait for the next tick, so a burst is
+	// spread instead of dropped. A shard already read may take a tick past it.
+	tailRowsPerTick = 1000
 )
 
 // tailRequest is the subscription data sent by the frontend.
@@ -286,9 +288,10 @@ func tailRows(groups *sls.LogGroupList) ([]map[string]string, [][]string) {
 
 // frame builds the logs frame of new rows with the data source's field rules and line, then lines
 // its columns up with the stream's: columns seen before and missing now are sent empty, new ones are
-// appended. The schema is sent only when columns were added.
+// appended. The schema, which carries the filter descriptors of every column for ➕ / ➖, is sent
+// only when columns were added.
 func (t *tailer) frame(rows []map[string]string, keys [][]string) (*data.Frame, data.FrameInclude) {
-	f := buildLogsFrame(rows, keys, &t.ds.cfg.view)
+	f, produced := buildLogsFrame(rows, keys, &t.ds.cfg.view)
 	if t.types == nil {
 		t.types = map[string]data.FieldType{}
 	}
@@ -313,10 +316,14 @@ func (t *tailer) frame(rows []map[string]string, keys [][]string) (*data.Frame, 
 		}
 		out.Fields = append(out.Fields, fl)
 	}
-	if added {
-		return out, data.IncludeAll
+	if !added {
+		t.ds.learnFields(t.logstore, produced)
+		return out, data.IncludeDataOnly
 	}
-	return out, data.IncludeDataOnly
+	// The descriptors travel with the schema. From the cached catalog only: a tick does not wait for
+	// SLS. Fields the rules produced in earlier batches stay described through what was learned.
+	t.ds.describeFilters(t.logstore, out, produced, t.ds.cachedCatalog(t.logstore))
+	return out, data.IncludeAll
 }
 
 // fatal reports errors that retrying cannot fix: permissions, a missing logstore, an invalid SPL.
@@ -330,7 +337,7 @@ func fatal(err error) bool {
 
 // fail shows the error in Explore as a notice on an empty frame, then ends the stream.
 func (t *tailer) fail(sender *backend.StreamSender, err error) error {
-	_, _, msg := classifyError(err)
+	msg := errorText(err)
 	frame := data.NewFrame("logs")
 	frame.Meta = &data.FrameMeta{PreferredVisualization: data.VisTypeLogs, Notices: []data.Notice{{
 		Severity: data.NoticeSeverityError,
@@ -341,8 +348,7 @@ func (t *tailer) fail(sender *backend.StreamSender, err error) error {
 }
 
 func liveTailPermissionHint(err error) string {
-	var se *sls.Error
-	if errors.As(err, &se) && (se.HTTPCode == 401 || se.HTTPCode == 403) {
+	if permissionDenied(err) {
 		return " (live tail needs log:ListShards and log:GetCursorOrData on the logstore)"
 	}
 	return ""

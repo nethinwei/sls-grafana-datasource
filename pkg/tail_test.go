@@ -230,4 +230,31 @@ func TestRunStreamStopsOnPermissionError(t *testing.T) {
 	}
 }
 
+// Live frames describe how ➕ / ➖ filter each field, as query frames do, so that a field only seen
+// in live results (flattened JSON here) gets a where clause instead of a search on a missing field.
+func TestTailFramesDescribeFilters(t *testing.T) {
+	ds := tailDatasource(&fakeTail{}, true)
+	tl := &tailer{ds: ds, logstore: "ls", cursors: map[int]*tailShard{}}
+	rows, keys := tailRows(logGroup(map[string]string{"_container_name_": "api"},
+		map[string]string{"level": "INFO", "msg": "a", "detail": `{"code":"E1"}`}))
+	f, include := tl.frame(rows, keys)
+	if include != data.IncludeAll {
+		t.Fatalf("include = %v, want the schema with the first frame", include)
+	}
+	custom, _ := f.Meta.Custom.(map[string]any)
+	fields, _ := custom[filterFieldsKey].(map[string]*filterDescriptor)
+	if len(custom) != 2 || fields == nil || custom[logstoreKey] != "ls" {
+		t.Fatalf("custom meta = %v, want only the filter descriptors and the logstore", custom)
+	}
+	if d := fields["detail_code"]; d == nil || d.Search || !strings.Contains(d.Expr, `json_extract_scalar("detail", '$["code"]')`) {
+		t.Errorf("detail_code = %+v", d)
+	}
+	if d := fields["service"]; d == nil || d.Key != "service" || !d.Search {
+		t.Errorf("service = %+v", d)
+	}
+	if _, include := tl.frame(rows, keys); include != data.IncludeDataOnly {
+		t.Errorf("include = %v, want data only without new columns", include)
+	}
+}
+
 func ptr[T any](v T) *T { return &v }

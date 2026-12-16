@@ -121,4 +121,28 @@ describe('live tail setting', () => {
     expect(getStream).toHaveBeenCalledTimes(1);
     expect(out.data[0].refId).toBe('A');
   });
+
+  it('learns how to filter fields seen only in live results', async () => {
+    const live = schema(1);
+    const expr = `coalesce("detail_code", json_extract_scalar("detail", '$["code"]'))`;
+    live.schema!.meta = {
+      custom: { logstore: 'ls', filterFields: { detail_code: { expr, search: false } } },
+    };
+    getStream.mockReset();
+    getStream.mockReturnValue(of({ type: LiveChannelEventType.Message, message: live }));
+    const ds = new SLSDataSource({ ...base, jsonData: { ...base.jsonData, liveTail: true } }, passthrough);
+    const request = {
+      liveStreaming: true,
+      targets: [{ refId: 'A', query: '*' }],
+      scopedVars: {},
+    } as unknown as DataQueryRequest<SLSQuery>;
+    await lastValueFrom(ds.query(request));
+    // Without the description, the field would be taken for an indexed SLS field (a search).
+    expect(
+      ds.toggleQueryFilter(
+        { refId: 'A', query: '*' },
+        { type: 'FILTER_FOR', options: { key: 'detail_code', value: 'E1' } }
+      ).query
+    ).toBe(`* | where ${expr} = 'E1'`);
+  });
 });

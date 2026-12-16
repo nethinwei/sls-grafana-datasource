@@ -36,4 +36,13 @@ export default defineConfig([
     ],
   },
   ...baseConfig,
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    rules: {
+      // A rejected promise nobody handles fails silently in the browser.
+      '@typescript-eslint/no-floating-promises': 'error',
+      // Async click handlers are fine: they handle their own errors.
+      '@typescript-eslint/no-misused-promises': ['error', { checksVoidReturn: { attributes: false } }],
+    },
+  },
 ]);

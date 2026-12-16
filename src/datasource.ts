@@ -81,6 +81,8 @@ export class SLSDataSource
   readonly levelField: string;
   /** Explore's Live button: follows new logs with SLS consumption (see streaming.ts). */
   readonly liveTail: boolean;
+  /** SLS reads log context by lines (GetContextLogs), not by a time window. */
+  readonly supportsAdjustableWindow = false;
   /** Field catalogs per logstore ('' = default), see getCatalog. */
   private readonly catalogs = new Map<string, CatalogEntry>();
   /**
@@ -114,13 +116,13 @@ export class SLSDataSource
    * all read it. Cached for a few minutes; refresh after changing the index.
    */
   getCatalog(logstore?: string, refresh = false): Promise<Catalog> {
-    const key = logstore ?? '';
+    const key = this.catalogLogstore(logstore);
     const hit = this.catalogs.get(key);
     if (hit && !refresh && Date.now() - hit.at < CATALOG_TTL_MS) {
       return hit.promise;
     }
     const entry: CatalogEntry = { at: Date.now(), promise: Promise.resolve({ fields: [], indexKnown: false }) };
-    entry.promise = this.postResource<Partial<Catalog>>('api/catalog', { logstore, refresh }).then(
+    entry.promise = this.postResource<Partial<Catalog>>('api/catalog', { logstore: key || undefined, refresh }).then(
       (c) => {
         entry.value = { fields: c.fields ?? [], indexKnown: Boolean(c.indexKnown), message: c.message };
         if (!entry.value.fields.length) {
@@ -149,6 +151,15 @@ export class SLSDataSource
     return resolved === this.defaultLogstore ? '' : resolved;
   }
 
+  /**
+   * The logstore whose field catalog a query uses, as a cache key: '' for the default logstore, also
+   * when a variable cannot be resolved here (outside a dashboard).
+   */
+  catalogLogstore(logstore?: string): string {
+    const resolved = this.resolveLogstore(logstore);
+    return resolved.startsWith('$') ? '' : resolved;
+  }
+
   query(request: DataQueryRequest<SLSQuery>): Observable<DataQueryResponse> {
     if (request.liveStreaming && this.liveTail) {
       const targets = request.targets
@@ -157,9 +168,13 @@ export class SLSDataSource
       if (!targets.length) {
         return of({ data: [], state: LoadingState.Done });
       }
-      return merge(...targets.map((q) => tailQuery(this.uid, q)));
+      return merge(...targets.map((q) => tailQuery(this.uid, q))).pipe(tap((res) => this.learnResponse(res)));
     }
-    return super.query(request).pipe(tap((res) => res.data?.forEach((frame) => this.learnFields(frame))));
+    return super.query(request).pipe(tap((res) => this.learnResponse(res)));
+  }
+
+  private learnResponse(res: DataQueryResponse) {
+    res.data?.forEach((frame) => this.learnFields(frame));
   }
 
   private learnFields(frame: DataFrame) {

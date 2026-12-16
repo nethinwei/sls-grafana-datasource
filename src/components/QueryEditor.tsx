@@ -51,9 +51,7 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery, range }: 
   const [catalog, setCatalog] = useState<Catalog>();
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [browsing, setBrowsing] = useState(false);
-  const resolvedLogstore = query.logstore ? getTemplateSrv().replace(query.logstore) : '';
-  const catalogLogstore =
-    resolvedLogstore && !resolvedLogstore.startsWith('$') ? resolvedLogstore : undefined;
+  const catalogLogstore = datasource.catalogLogstore(query.logstore);
   useEffect(() => {
     let current = true; // a slower answer for a previous logstore must not overwrite this one
     datasource.getCatalog(catalogLogstore).then(

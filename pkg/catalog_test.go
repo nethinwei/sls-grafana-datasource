@@ -1,11 +1,15 @@
 package main
 
 import (
-	"fmt"
+	"context"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	sls "github.com/aliyun/aliyun-log-go-sdk"
-	"github.com/grafana/grafana-plugin-sdk-go/data"
 )
 
 var otelTestRules = append(append([]fieldRule{}, defaultFieldRules...),
@@ -175,19 +179,20 @@ func TestCatalogJSONFields(t *testing.T) {
 func TestFlattenedFieldFilters(t *testing.T) {
 	view := testView(append(append([]fieldRule{}, defaultFieldRules...),
 		fieldRule{Type: "json"}, fieldRule{Type: "extract", From: "msg", To: "word", Pattern: `(\w+)`}), nil, true)
-	f := buildLogsFrame([]map[string]string{{"__time__": "1700000000", "msg": "a",
+	f, produced := buildLogsFrame([]map[string]string{{"__time__": "1700000000", "msg": "a",
 		"http": `{"method":"POST","client":{"ip":"10.1.2.3"}}`, "labels": `{"app.kubernetes.io/name":"pay"}`}}, nil, view)
-	custom := f.Meta.Custom.(map[string]any)
-	if fmt.Sprint(custom[grafanaOnlyFieldsKey]) != "[word]" {
-		t.Errorf("grafanaOnlyFields = %v", custom[grafanaOnlyFieldsKey])
+	if f.Meta.Custom != nil {
+		t.Errorf("custom meta = %v, want none before describeFilters", f.Meta.Custom)
 	}
-	exprs := custom[fieldExprsKey].(map[string]string)
-	if exprs["http_client_ip"] != `coalesce("http_client_ip", json_extract_scalar("http", '$["client"]["ip"]'))` ||
-		exprs["labels_app_kubernetes_io_name"] != `coalesce("labels_app_kubernetes_io_name", json_extract_scalar("labels", '$["app.kubernetes.io/name"]'))` {
-		t.Errorf("exprs = %v", exprs)
+	if e, ok := produced["word"]; !ok || e != "" {
+		t.Errorf("word = %q %v, want Grafana only", e, ok)
+	}
+	if produced["http_client_ip"] != `coalesce("http_client_ip", json_extract_scalar("http", '$["client"]["ip"]'))` ||
+		produced["labels_app_kubernetes_io_name"] != `coalesce("labels_app_kubernetes_io_name", json_extract_scalar("labels", '$["app.kubernetes.io/name"]'))` {
+		t.Errorf("produced = %v", produced)
 	}
 	ds := &datasource{}
-	ds.learnFields("ls", f)
+	ds.learnFields("ls", produced)
 	// Flattened fields the catalog's sample missed are filtered with SPL, like Loki's | json | k="v";
 	// fields produced by other rules are skipped.
 	q, skipped := applyAdhocFilters("level: ERROR", []adhocFilter{
@@ -230,10 +235,8 @@ func TestFlattenedNameThatIsAlsoARealField(t *testing.T) {
 	yes := true
 	cat := &catalog{Fields: []catalogField{{Name: "order_id", Type: "text", Indexed: &yes, SLSName: "order_id"}}}
 	ds := &datasource{}
-	f := data.NewFrame("logs")
 	expr := `coalesce("order_id", json_extract_scalar("order", '$["id"]'))`
-	f.Meta = &data.FrameMeta{Custom: map[string]any{fieldExprsKey: map[string]string{"order_id": expr}}}
-	ds.learnFields("ls", f)
+	ds.learnFields("ls", ruleFields{"order_id": expr})
 	q, _ := applyAdhocFilters("*", []adhocFilter{{Key: "order_id", Operator: "=", Value: "TP1"}}, testView(nil, nil, true), cat, ds.learnedFields("ls"))
 	if q != "* | where "+expr+" = 'TP1'" {
 		t.Errorf("q = %q", q)
@@ -276,5 +279,76 @@ func TestLevelColumnWhenARealFieldHasTheFlattenedName(t *testing.T) {
 		if got := levelColumn(&v, buildCatalog(index, sample, &v)); got != want {
 			t.Errorf("level field %s: SLS column %q, want %q", field, got, want)
 		}
+	}
+}
+
+// A catalog built without the index is kept for the full TTL only when the index is refused (it
+// will stay refused); after a transient failure it is fetched again soon, since without the index
+// filters on fields without an index would become searches that match nothing.
+func TestCatalogTTLAfterIndexFailure(t *testing.T) {
+	for _, tc := range []struct {
+		status    int
+		temporary bool
+	}{{http.StatusForbidden, false}, {http.StatusServiceUnavailable, true}} {
+		ds := fakeSLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/index") {
+				writeError(w, tc.status, "Failed")
+				return
+			}
+			writeLogs(w, "Complete", map[string]string{"msg": "a"})
+		})
+		ds.client.SetRetryTimeout(50 * time.Millisecond)
+		c, err := ds.catalog(context.Background(), "ls")
+		if err != nil || c.IndexKnown {
+			t.Fatalf("%d: catalog = %+v, %v", tc.status, c, err)
+		}
+		ds.catalogs.mu.Lock()
+		left := ds.catalogs.entries["ls"].at.Add(catalogTTL).Sub(time.Now())
+		ds.catalogs.mu.Unlock()
+		if temporary := left <= catalogPartialTTL; temporary != tc.temporary {
+			t.Errorf("%d: cached for %v more", tc.status, left)
+		}
+	}
+}
+
+// Refresh must not get, nor leave in the cache, a catalog that a fetch started before it reads.
+func TestRefreshDetachesFetchInFlight(t *testing.T) {
+	var refreshed atomic.Bool
+	arrived, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	ds := fakeSLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/index") {
+			writeError(w, http.StatusForbidden, "Unauthorized")
+			return
+		}
+		if !refreshed.Load() {
+			once.Do(func() { close(arrived) })
+			<-release
+			writeLogs(w, "Complete", map[string]string{"old_field": "a"})
+			return
+		}
+		writeLogs(w, "Complete", map[string]string{"new_field": "a"})
+	})
+	stale := make(chan *catalog)
+	go func() {
+		c, _ := ds.catalog(context.Background(), "ls")
+		stale <- c
+	}()
+	<-arrived
+	refreshed.Store(true)
+	ds.catalogs.forget("ls")
+	c, err := ds.catalog(context.Background(), "ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.byName("new_field"); !ok {
+		t.Errorf("refreshed catalog = %+v", c.Fields)
+	}
+	close(release)
+	if c := <-stale; c == nil {
+		t.Error("the caller of the detached fetch still gets its result")
+	}
+	if _, ok := ds.cachedCatalog("ls").byName("new_field"); !ok {
+		t.Errorf("cached catalog = %+v, want the refreshed one", ds.cachedCatalog("ls").Fields)
 	}
 }

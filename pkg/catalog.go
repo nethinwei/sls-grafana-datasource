@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -169,15 +170,26 @@ type catalogCache struct {
 	inflight map[string]*catalogCall
 }
 
+// forget drops the cached catalog of a logstore, and detaches a fetch in flight (which may have
+// read the index before it changed) so that the next call starts a new one.
 func (c *catalogCache) forget(logstore string) {
 	c.mu.Lock()
 	delete(c.entries, logstore)
+	delete(c.inflight, logstore)
 	c.mu.Unlock()
 }
 
 type catalogEntry struct {
 	at time.Time
 	c  *catalog
+}
+
+// cachedCatalog returns the catalog of a logstore when one is cached, fresh or not, without asking
+// SLS; nil otherwise. For live tail, which must not wait for SLS on every tick.
+func (ds *datasource) cachedCatalog(logstore string) *catalog {
+	ds.catalogs.mu.Lock()
+	defer ds.catalogs.mu.Unlock()
+	return ds.catalogs.entries[logstore].c
 }
 
 // catalog returns the field catalog of a logstore, from cache when fresh. Reading the index and a
@@ -206,17 +218,25 @@ func (ds *datasource) catalog(ctx context.Context, logstore string) (*catalog, e
 	ds.catalogs.mu.Unlock()
 
 	go func() {
-		defer func() {
-			ds.catalogs.mu.Lock()
-			if ds.catalogs.inflight[logstore] == fc {
-				delete(ds.catalogs.inflight, logstore)
-			}
-			ds.catalogs.mu.Unlock()
-			close(fc.done)
-		}()
+		defer close(fc.done)
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogFetchLimit)
 		defer cancel()
-		fc.c, fc.err = ds.fetchCatalog(fetchCtx, logstore)
+		var ttl time.Duration
+		fc.c, ttl, fc.err = ds.fetchCatalog(fetchCtx, logstore)
+
+		ds.catalogs.mu.Lock()
+		defer ds.catalogs.mu.Unlock()
+		if ds.catalogs.inflight[logstore] != fc {
+			return // forgotten meanwhile (refresh): a newer fetch owns the cache entry
+		}
+		delete(ds.catalogs.inflight, logstore)
+		if fc.err == nil {
+			if ds.catalogs.entries == nil {
+				ds.catalogs.entries = map[string]catalogEntry{}
+			}
+			// Stored as if fetched earlier, so that an entry with a shorter TTL expires sooner.
+			ds.catalogs.entries[logstore] = catalogEntry{time.Now().Add(ttl - catalogTTL), fc.c}
+		}
 	}()
 
 	select {
@@ -227,7 +247,9 @@ func (ds *datasource) catalog(ctx context.Context, logstore string) (*catalog, e
 	}
 }
 
-func (ds *datasource) fetchCatalog(ctx context.Context, logstore string) (*catalog, error) {
+// fetchCatalog reads the index and a sample of a logstore and builds its catalog, with how long the
+// result may be cached.
+func (ds *datasource) fetchCatalog(ctx context.Context, logstore string) (*catalog, time.Duration, error) {
 	var index *sls.Index
 	var sample []map[string]string
 	var indexErr, sampleErr error
@@ -243,24 +265,24 @@ func (ds *datasource) fetchCatalog(ctx context.Context, logstore string) (*catal
 	}()
 	wg.Wait()
 	if indexErr != nil && sampleErr != nil {
-		return nil, indexErr
+		return nil, 0, indexErr
 	}
 	if indexErr != nil {
 		index = nil
 	}
-	c := buildCatalog(index, sample, &ds.cfg.view)
+	// A missing index permission does not change, so that catalog is kept for the full TTL. One built
+	// after a transient failure (5xx, timeout, network), of the index or of the sample, is retried
+	// soon: without the index every field counts as indexed, which turns filters on fields without
+	// an index into searches that match nothing.
+	ttl := catalogTTL
+	if sampleErr != nil || (indexErr != nil && !permissionDenied(indexErr)) {
+		ttl = catalogPartialTTL
+	}
+	return buildCatalog(index, sample, &ds.cfg.view), ttl, nil
+}
 
-	// A catalog built without the sample (a transient failure) is retried soon; a missing index
-	// permission does not change, so that one is kept for the full TTL.
-	at := time.Now()
-	if sampleErr != nil {
-		at = at.Add(catalogPartialTTL - catalogTTL)
-	}
-	ds.catalogs.mu.Lock()
-	if ds.catalogs.entries == nil {
-		ds.catalogs.entries = map[string]catalogEntry{}
-	}
-	ds.catalogs.entries[logstore] = catalogEntry{at, c}
-	ds.catalogs.mu.Unlock()
-	return c, nil
+// permissionDenied reports SLS refusing the AccessKey or role (401, 403).
+func permissionDenied(err error) bool {
+	var se *sls.Error
+	return errors.As(err, &se) && (se.HTTPCode == 401 || se.HTTPCode == 403)
 }

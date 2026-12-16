@@ -42,7 +42,7 @@ func (ds *datasource) handleLogstoreList(w http.ResponseWriter, r *http.Request)
 		if ds.cfg.LogStore != "" {
 			fallback = []string{ds.cfg.LogStore}
 		}
-		_, _, msg := classifyError(err)
+		msg := errorText(err)
 		writeJSON(w, http.StatusOK, map[string]any{"data": fallback, "res": fallback, "message": msg})
 		return
 	}
@@ -100,7 +100,7 @@ func (ds *datasource) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	c, err := ds.catalog(ctx, logstore)
 	if err != nil {
-		_, _, msg := classifyError(err)
+		msg := errorText(err)
 		writeJSON(w, http.StatusOK, map[string]any{"fields": []catalogField{}, "message": msg})
 		return
 	}
@@ -165,7 +165,7 @@ func (ds *datasource) handleFieldValues(w http.ResponseWriter, r *http.Request) 
 	search, _ = applyAdhocFilters(search, req.Filters, view, cat, ds.learnedFields(logstore))
 	logs, sampleErr := ds.sample(ctx, logstore, search, req.From, req.To)
 	if sampleErr != nil {
-		_, _, msg := classifyError(sampleErr)
+		msg := errorText(sampleErr)
 		writeJSON(w, http.StatusOK, map[string]any{"values": []string{}, "message": msg})
 		return
 	}

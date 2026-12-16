@@ -1,9 +1,10 @@
 import { css } from '@emotion/css';
 import type { GrafanaTheme2 } from '@grafana/data';
 import { Button, Combobox, type ComboboxOption, IconButton, Input, Stack, Text, useStyles2 } from '@grafana/ui';
-import React, { useState } from 'react';
+import React from 'react';
 
 import { DEFAULT_FIELD_RULES, type FieldRule, type FieldRuleType, OTEL_FIELD_RULES } from '../types';
+import { useStableKeys } from './useStableKeys';
 
 interface Props {
   /** undefined: the data source uses DEFAULT_FIELD_RULES. */
@@ -109,7 +110,11 @@ const TYPES: Array<ComboboxOption<FieldRuleType>> = (Object.keys(RULE_SCHEMAS) a
   description: RULE_SCHEMAS[t].description,
 }));
 
-/** Lightweight client-side validation mirroring pkg/rules.go so mistakes surface before Save & test. */
+/**
+ * Lightweight client-side validation mirroring pkg/rules.go so mistakes surface before Save & test.
+ * Extract patterns are not checked: the backend compiles them with Go's RE2, which accepts what
+ * JavaScript rejects ((?i), (?P<name>…)) and the reverse (lookahead); Save & test lists invalid rules.
+ */
 function ruleError(r: FieldRule): string | undefined {
   const from = r.from?.trim() ?? '';
   const to = r.to?.trim() ?? '';
@@ -126,15 +131,6 @@ function ruleError(r: FieldRule): string | undefined {
     case 'drop':
       if (field && PROTECTED_CONTEXT_FIELDS.has(field)) {
         return `${field} is needed by log context and cannot be dropped`;
-      }
-      return undefined;
-    case 'extract':
-      if (r.pattern) {
-        try {
-          new RegExp(r.pattern);
-        } catch {
-          return 'Invalid regular expression';
-        }
       }
       return undefined;
     default:
@@ -190,48 +186,34 @@ function RuleParams({
   );
 }
 
-let ruleKeySeq = 0;
-const nextRuleKey = () => `rule-${ruleKeySeq++}`;
-
 /** Ordered list of field rules (see the README for every type). */
 export function FieldRulesEditor({ value, onChange }: Props) {
   const styles = useStyles2(getStyles);
   const isDefault = value === undefined;
   const rules = value ?? DEFAULT_FIELD_RULES;
 
-  const [keys, setKeys] = useState<string[]>(() => rules.map(nextRuleKey));
-  if (keys.length !== rules.length) {
-    setKeys(
-      rules.length > keys.length
-        ? [...keys, ...Array.from({ length: rules.length - keys.length }, nextRuleKey)]
-        : keys.slice(0, rules.length)
-    );
-  }
+  const { keys, swap, removeAt, append } = useStableKeys(rules.length);
 
   const set = (next: FieldRule[]) => onChange(next);
   const update = (i: number, patch: Partial<FieldRule>) => set(rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const move = (i: number, d: -1 | 1) => {
     const next = [...rules];
     [next[i], next[i + d]] = [next[i + d], next[i]];
-    setKeys((prev) => {
-      const nk = [...prev];
-      [nk[i], nk[i + d]] = [nk[i + d], nk[i]];
-      return nk;
-    });
+    swap(i, i + d);
     set(next);
   };
   const remove = (i: number) => {
-    setKeys((prev) => prev.filter((_, j) => j !== i));
+    removeAt(i);
     set(rules.filter((_, j) => j !== i));
   };
   const addRule = () => {
-    setKeys((prev) => [...prev, nextRuleKey()]);
+    append();
     set([...rules, RULE_SCHEMAS.rename.blank]);
   };
   const addOtel = () => {
     const existing = new Set(rules.map((r) => `${r.type}:${r.from}`));
     const added = OTEL_FIELD_RULES.filter((r) => !existing.has(`${r.type}:${r.from}`));
-    setKeys((prev) => [...prev, ...added.map(nextRuleKey)]);
+    append(added.length);
     set([...rules, ...added]);
   };
 
