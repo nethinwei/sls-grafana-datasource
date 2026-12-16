@@ -58,6 +58,11 @@ export interface SLSDataSourceOptions extends DataSourceJsonData {
   sqlTimeZone?: string;
   /** How log rows are processed and presented. */
   logs?: LogsConfig;
+  /**
+   * Explore's Live button: follow new logs with SLS consumption. Needs Grafana Live (a WebSocket from
+   * the browser) and log:ListShards and log:GetCursorOrData on the logstores. Default off.
+   */
+  liveTail?: boolean;
   /** Memory bounds of one query result; absent values use the defaults. */
   limits?: {
     /** Cells of an SQL result turned into wide time series. Default 6000000. */

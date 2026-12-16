@@ -27,7 +27,10 @@ type settings struct {
 	// from_unixtime, date_format), which carry no offset. SLS uses UTC+8 by default.
 	SQLTimeZone string     `json:"sqlTimeZone"`
 	Logs        logsConfig `json:"logs"`
-	Limits      limits     `json:"limits"`
+	// LiveTail enables Explore's Live button (tail.go). It needs Grafana Live (a WebSocket from the
+	// browser) and log:ListShards and log:GetCursorOrData on the logstores.
+	LiveTail bool   `json:"liveTail"`
+	Limits   limits `json:"limits"`
 
 	view            logsView // Logs compiled once per instance
 	sqlLocation     *time.Location

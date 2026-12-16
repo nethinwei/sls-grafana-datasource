@@ -33,6 +33,7 @@ Download `nethinwei-sls-datasource-v<version>.zip` from [Releases](../../release
 | Incomplete-result retry | For heavy queries over large ranges SLS may first return incomplete results. Dashboard, Explore and API queries retry for up to this many seconds (default 5, at most 60), then return the partial result with a warning; alert queries always wait up to 30 seconds and fail when still incomplete |
 | Max wide-table cells / Max flattened fields | Memory bounds of one result: cells of an SQL result turned into time series (default 6,000,000; larger results return an error suggesting fewer dimensions), and fields the `json` rule creates per result (default 200; past it the JSON stays as it is, with a notice) |
 | Logs | How logs are processed and shown: level field, time field, line fields, field rules; see "Log processing" below |
+| Live tail | Shows Explore's Live button, see "Logs" below. Needs a WebSocket from the browser to Grafana (`/api/live/ws`; reverse proxies must pass WebSocket upgrades) and `log:ListShards` and `log:GetCursorOrData` on the logstores; "Save & test" reads once and reports whether it works. Off by default |
 
 Least privilege (for the RAM user or the ECS instance RAM role): queries need only `log:GetLogStoreLogs`. Optional: `log:GetLogStore` (health check), `log:ListLogStores` (logstore list), `log:GetIndex` (field catalog: completion, hints, field browser and filters; otherwise inferred from sample logs), `log:GetLogStoreContextLogs` (log context), `log:GetLogStoreHistogram` (volume when the level field has no SQL statistics).
 
@@ -124,9 +125,10 @@ The Query inspector shows the executed statement and SLS execution statistics; i
 | Logs volume | Explore shows log counts by level over the whole range, computed by SLS (not only the returned rows). Split by level when the level field has SQL statistics enabled, otherwise the total. Search statements only |
 | Filter from fields | ➕ / ➖ in Explore's log details: indexed fields add `key: "value"` / `not key: "value"` to the search, fields without an index and flattened nested fields an SPL `\| where`; clicking again removes it. Other fields produced by rules (`extract`, `template`, ...) exist only in Grafana and cannot be filtered |
 | Dashboard filters | ➕ / ➖ in dashboard logs panels create the dashboard Filters variable, applied to every query of this data source (SQL panels included). The backend translates filters with the field catalog: renamed fields use their SLS name, indexed fields become search conditions, fields without an index SPL `\| where`; `=~` / `!~` use `regexp_like` on the whole value (not search wildcards: fuzzy search samples 100 terms and does not work on numbers); number comparisons use search only on long and double indexes, `cast(...)` otherwise. SPL cannot follow SQL, so such filters are skipped with a notice on the panel |
+| Live tail | With "Live tail" on, Explore's Live button keeps appending new logs. The plugin reads each shard from the current position with SLS consumption (no index, no index delay, no duplicates) every second, and SLS filters with SPL on the server: `field: value` in search (matched on SLS tokens, ignoring case, `*` wildcards), number comparisons and `in` ranges, `and` / `or` / `not` become SPL, and SPL after `\|` is kept; full-text words and SQL are not supported. Viewers of the same query share one reader |
 | Log context | "Show context" in the log row menu: SLS reads the lines around the log from the same source (GetContextLogs), regardless of the query filters |
 | Level | "Logs → Level field" (default `level`) drives level colours and the volume. When the level is in flattened JSON, give the flattened name (such as `content_level`); the volume SQL uses the SLS index name (`content.level`) |
-| Completion and hints | The query editor completes fields from the catalog: Grafana name shown, SLS name inserted, with whether the field is searchable and usable in SQL. It warns about search on fields without an index, Grafana-only names in SLS statements, and SQL on fields without statistics |
+| Completion and hints | The query editor completes fields from the catalog: Grafana name shown, SLS name inserted, with whether the field is searchable and usable in SQL. Renamed fields can be written in search (completion inserts the renamed name there). It warns about search on fields without an index, names that exist only in Grafana, and SQL on fields without statistics |
 | Field browser | The "Fields" button lists the logstore's fields: type, searchable, SQL statistics, and the rule behind them; refresh after changing the index |
 
 ![Log details: nested objects pretty-printed and flattened into http_method, http_client_ip, ...](./src/img/screenshots/explore-details.png)
@@ -161,7 +163,7 @@ Field rules:
 | Rule | Example | Description |
 |---|---|---|
 | `time` | `__time__` + `__time_ns_part__` → `timestamp` | Time from a seconds field plus an optional nanoseconds field. Targeting the time field makes it the log time; without a nanoseconds field the nanoseconds are 0 |
-| `rename` | `__tag__:__hostname__` → `host_name` | Rename. Filters and completion map back to the SLS name |
+| `rename` | `__tag__:__hostname__` → `host_name` | Rename. Queries, filters and completion can use the new name; it maps back to the SLS name before reaching SLS |
 | `extract` | `log_file_path` with `/logs/(.+)\.log`, `$1` → `service_name` | Regex extraction, named groups as `${name}` |
 | `drop` | `__topic__` | Hide a field |
 | `default` | `deployment_environment` = `prod` | Value when the field is absent or empty |
@@ -170,7 +172,7 @@ Field rules:
 
 ![Field rules editor](./src/img/screenshots/config-rules.png)
 
-Without configured rules the defaults apply: build `timestamp` from `__time__` and `__time_ns_part__`, hide both, and flatten every nested object with `json`. "Add OpenTelemetry renames" appends renames to `host_name`, `host_ip` and `log_file_path` (OpenTelemetry semantic names with dots as `_`, as Loki stores OpenTelemetry attributes; Grafana's log highlighting only takes letters, digits and `_` as field names). Fields renamed by `rename` and flattened by `json` can be filtered on; fields produced by the other rules exist only in Grafana and cannot. `__tag__:__pack_id__` and `__pack_meta__` are needed by log context and cannot be renamed or dropped; invalid rules are skipped and listed by "Save & test".
+Without configured rules the defaults apply: build `timestamp` from `__time__` and `__time_ns_part__`, hide both, and flatten every nested object with `json`. "Add OpenTelemetry renames" appends renames to `host_name`, `host_ip` and `log_file_path` (OpenTelemetry semantic names with dots as `_`, as Loki stores OpenTelemetry attributes; Grafana's log highlighting only takes letters, digits and `_` as field names). The search part of a query (before the first `|`) can use renamed fields, e.g. `host_name: web-1`, sent to SLS as `__tag__:__hostname__: web-1`; SQL and SPL after `|` keep SLS names. When a new name is also the SLS name of another field (`lane` renamed to `req_lane` and `__tag__:_namespace_` renamed to `lane`), the renamed meaning wins. Fields renamed by `rename` and flattened by `json` can be filtered on; fields produced by the other rules exist only in Grafana and cannot. `__tag__:__pack_id__` and `__pack_meta__` are needed by log context and cannot be renamed or dropped; invalid rules are skipped and listed by "Save & test".
 
 Provisioning:
 

@@ -90,7 +90,8 @@ const PLAIN_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * A catalog field as a suggestion: shown under its Grafana name, inserting its SLS name (quoted in
- * SQL / SPL when it is not a plain identifier). A field produced by a rule has no SLS name: it is
+ * SQL / SPL when it is not a plain identifier); in search a field renamed by the rules inserts its
+ * shown name. A field produced by a rule has no SLS name: it is
  * listed after the SLS fields, marked with the rule that derives it.
  */
 export function fieldSuggestion(f: CatalogField, inPipe: boolean): Suggestion {
@@ -103,7 +104,14 @@ export function fieldSuggestion(f: CatalogField, inPipe: boolean): Suggestion {
       sortText: '2' + f.name,
     };
   }
-  const insert = inPipe && !PLAIN_IDENTIFIER.test(f.slsName) ? `"${f.slsName.replace(/"/g, '""')}"` : f.slsName;
+  // In search a renamed field is written under its shown name (the backend maps it back); SQL and
+  // SPL after the pipe need the SLS name.
+  const insert =
+    !inPipe && f.rule === 'rename'
+      ? f.name
+      : inPipe && !PLAIN_IDENTIFIER.test(f.slsName)
+        ? `"${f.slsName.replace(/"/g, '""')}"`
+        : f.slsName;
   return {
     label: f.name,
     insertText: insert,

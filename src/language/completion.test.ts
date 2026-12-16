@@ -1,3 +1,4 @@
+import type { CatalogField } from '../types';
 import { fieldSuggestion, startsWithToken } from './completion';
 
 describe('fieldSuggestion', () => {
@@ -8,6 +9,18 @@ describe('fieldSuggestion', () => {
     );
     expect(s.label).toBe('content_caller');
     expect(s.insertText).toBe('content.caller');
+  });
+
+  it('inserts the shown name of a renamed field in search and its SLS name after the pipe', () => {
+    const f: CatalogField = {
+      name: 'service',
+      slsName: '__tag__:_container_name_',
+      type: 'text',
+      indexed: true,
+      rule: 'rename',
+    };
+    expect(fieldSuggestion(f, false).insertText).toBe('service');
+    expect(fieldSuggestion(f, true).insertText).toBe('"__tag__:_container_name_"');
   });
 
   it('lists a field derived by a rule after the SLS fields, marked with its rule', () => {

@@ -134,6 +134,7 @@ func (ds *datasource) handleFieldValues(w http.ResponseWriter, r *http.Request) 
 	if search == "" {
 		search = "*"
 	}
+	search = searchRenamed(search, &ds.cfg.view)
 	limit := min(max(req.Limit, 1), 1000)
 	if req.Limit == 0 {
 		limit = 200

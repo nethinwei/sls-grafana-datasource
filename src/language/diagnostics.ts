@@ -67,6 +67,18 @@ export function fieldDiagnostics(statement: string, fields: CatalogField[], inde
     const name = m[1];
     const start = searchStart + m.index! + m[0].indexOf(name);
     const span = { start, end: start + name.length };
+    // A field renamed by the rules is written under its shown name: the backend turns it back into
+    // the SLS name before the search reaches SLS, and that name wins over an SLS field of the same name.
+    const renamed = byName.get(name);
+    if (renamed?.rule === 'rename' && renamed.slsName && renamed.slsName !== name) {
+      if (renamed.indexed === false) {
+        out.push({
+          ...span,
+          message: `${name} (SLS field ${renamed.slsName}) has no index, so "${name}: value" matches nothing. Add a field index in SLS.`,
+        });
+      }
+      continue;
+    }
     const sls = bySLSName.get(name);
     if (sls) {
       if (sls.indexed === false) {

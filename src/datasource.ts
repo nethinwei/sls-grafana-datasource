@@ -13,6 +13,7 @@ import {
   type DataSourceWithSupplementaryQueriesSupport,
   type DataSourceWithToggleableQueryFiltersSupport,
   dateTime,
+  LoadingState,
   type LogRowContextOptions,
   LogRowContextQueryDirection,
   type LogRowModel,
@@ -26,10 +27,11 @@ import {
   type ToggleFilterAction,
 } from '@grafana/data';
 import { DataSourceWithBackend, getTemplateSrv, type TemplateSrv } from '@grafana/runtime';
-import { lastValueFrom, type Observable, tap } from 'rxjs';
+import { lastValueFrom, merge, type Observable, of, tap } from 'rxjs';
 
 import { VariableQueryEditor } from './components/VariableQueryEditor';
 import { addStringFilter, hasFieldFilter, hasWhereFilter, toggleFieldFilter, toggleWhereFilter } from './queryModify';
+import { tailQuery } from './streaming';
 import { interpolateLogstore, interpolateQuery } from './templating';
 import {
   type Catalog,
@@ -70,6 +72,8 @@ export class SLSDataSource
   readonly defaultLogstore: string;
   readonly project: string;
   readonly levelField: string;
+  /** Explore's Live button: follows new logs with SLS consumption (see streaming.ts). */
+  readonly liveTail: boolean;
   /** Field catalogs per logstore ('' = default), see getCatalog. */
   private readonly catalogs = new Map<string, CatalogEntry>();
   /**
@@ -86,6 +90,12 @@ export class SLSDataSource
     this.defaultLogstore = settings.jsonData.logstore ?? '';
     this.project = settings.jsonData.project ?? '';
     this.levelField = settings.jsonData.logs?.levelField || 'level';
+    this.liveTail = Boolean(settings.jsonData.liveTail);
+    // plugin.json declares streaming for the plugin; Explore shows the Live button per data source
+    // from meta.streaming, so a data source without live tail turns it off.
+    if (!this.liveTail) {
+      this.meta = { ...this.meta, streaming: false };
+    }
     this.variables = new SLSVariableSupport(this);
   }
 
@@ -133,6 +143,15 @@ export class SLSDataSource
   }
 
   query(request: DataQueryRequest<SLSQuery>): Observable<DataQueryResponse> {
+    if (request.liveStreaming && this.liveTail) {
+      const targets = request.targets
+        .filter((q) => !q.hide && !q.queryType)
+        .map((q) => this.applyTemplateVariables(q, request.scopedVars, request.filters));
+      if (!targets.length) {
+        return of({ data: [], state: LoadingState.Done });
+      }
+      return merge(...targets.map((q) => tailQuery(this.uid, q)));
+    }
     return super.query(request).pipe(tap((res) => res.data?.forEach((frame) => this.learnFields(frame))));
   }
 

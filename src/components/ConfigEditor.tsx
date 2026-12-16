@@ -149,6 +149,12 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
           onChange={(e) => setJson({ sqlTimeZone: e.currentTarget.value.trim() || undefined })}
         />
       </Field>
+      <Field
+        label="Live tail"
+        description="Explore's Live button follows new logs as they are written (SLS consumption, filtered with SPL). Needs WebSocket access to Grafana (/api/live/ws) and log:ListShards and log:GetCursorOrData on the logstores; Save & test checks the permissions."
+      >
+        <Switch value={Boolean(jsonData.liveTail)} onChange={(e) => setJson({ liveTail: e.currentTarget.checked })} />
+      </Field>
       <Field label="International site" description="Open the console on alibabacloud.com instead of aliyun.com.">
         <Switch
           value={Boolean(jsonData.international)}

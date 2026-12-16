@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -226,7 +227,8 @@ func TestFramesDescribeFilters(t *testing.T) {
 	if custom[logstoreKey] != "ls" {
 		t.Errorf("logstore = %v", custom[logstoreKey])
 	}
-	if d := fields["host_name"]; d == nil || d.Key != "__tag__:__hostname__" || !d.Search {
+	// A renamed field is written under its shown name; the backend translates it (searchRenamed).
+	if d := fields["host_name"]; d == nil || d.Key != "host_name" || !d.Search {
 		t.Errorf("host_name = %+v", d)
 	}
 	if d := fields["http_method"]; d == nil || d.Search || d.Expr != `coalesce("http_method", json_extract_scalar("http", '$["method"]'))` {
@@ -236,5 +238,36 @@ func TestFramesDescribeFilters(t *testing.T) {
 		if d, ok := fields[name]; !ok || d != nil {
 			t.Errorf("%s = %+v, want described as not filterable", name, d)
 		}
+	}
+}
+
+func TestQuerySearchesRenamedFields(t *testing.T) {
+	var sent atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Query string `json:"query"`
+		}
+		if json.Unmarshal(body, &req) == nil && strings.HasSuffix(req.Query, "| with_pack_meta") { // not the catalog sample
+			sent.Store(req.Query)
+		}
+		writeLogs(w, "Complete")
+	}))
+	t.Cleanup(srv.Close)
+	ds, _ := fakeSLS(t, func(_ int32, w http.ResponseWriter) { writeLogs(w, "Complete") })
+	project, err := sls.NewLogProjectV2("", srv.URL, sls.NewStaticCredentialsProvider("id", "secret", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds.project = project
+	ds.cfg.view = *testView(append(append([]fieldRule{}, defaultFieldRules...),
+		fieldRule{Type: "rename", From: "__tag__:_container_name_", To: "service"}), nil, true)
+	q := backend.DataQuery{RefID: "A", JSON: []byte(`{"query":"service: api and level: ERROR"}`),
+		TimeRange: backend.TimeRange{From: time.Unix(1700000000, 0), To: time.Unix(1700000060, 0)}}
+	if res := ds.runQuery(context.Background(), q, false); res.Error != nil {
+		t.Fatal(res.Error)
+	}
+	if got, want := sent.Load(), "__tag__:_container_name_: api and level: ERROR | with_pack_meta"; got != want {
+		t.Errorf("query sent = %q, want %q", got, want)
 	}
 }

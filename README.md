@@ -33,6 +33,7 @@
 | Max wide-table cells / Max flattened fields | 单次查询结果的内存上限：SQL 转时间序列的单元格数（默认 600 万，超出时报错并提示减少维度），`json` 规则每次结果最多展开的字段数（默认 200，超出部分保留原 JSON 并提示） |
 | Incomplete-result retry | SLS 对大范围的重查询可能先返回不完整的结果（Incomplete）。看板、Explore 和 API 查询最多重试这么多秒（默认 5，最多 60），仍不完整时带警告返回部分结果；告警查询始终最多等 30 秒，不完整则报错 |
 | Logs | 日志的处理与展示：级别字段、时间字段、日志行字段、字段规则，见下文「日志处理」 |
+| Live tail | 打开后 Explore 显示 Live 按钮，见下文「日志浏览」。需要浏览器能经 WebSocket 连上 Grafana（`/api/live/ws`，反向代理要放行 WebSocket），以及 logstore 的 `log:ListShards`、`log:GetCursorOrData` 权限；「Save & test」会实际读一次并报告能否使用。默认关闭 |
 
 最小权限（授给 RAM 用户或 ECS 实例的 RAM 角色）：查询只需要 `log:GetLogStoreLogs`。以下权限可选：`log:GetLogStore`（健康检查）、`log:ListLogStores`（logstore 下拉列表）、`log:GetIndex`（字段目录：补全、字段提示、字段浏览与筛选，没有时从样本日志中归纳）、`log:GetLogStoreContextLogs`（日志上下文）、`log:GetLogStoreHistogram`（级别字段未开启统计时的日志量）。
 
@@ -126,9 +127,10 @@ datasources:
 | 日志量直方图 | Explore 中按级别统计整个时间范围的日志量（由 SLS 计算，不只是已返回的行）。级别字段开启了 SQL 统计时按级别拆分，否则只显示总量。只对检索语句生效 |
 | 点字段筛选 | Explore 的日志详情中点 ➕ / ➖：有索引的字段在检索语句中加入 `key: "value"` / `not key: "value"`，没有索引的字段和展开的嵌套字段追加 SPL `\| where`；再点一次移除。规则产生的其他字段（`extract`、`template` 等）只存在于 Grafana，不能筛选 |
 | 看板筛选 | 看板日志面板中点 ➕ / ➖ 会生成看板的 Filters 变量，作用于该数据源的所有查询（包括 SQL 面板）。筛选由后端按字段目录翻译：改过名的字段用 SLS 原名，有索引的字段用检索条件，没有索引的字段用 SPL `\| where`；`=~` / `!~` 用 `regexp_like`，整个值匹配（不转成检索通配符：模糊查询只采样 100 个词，也不支持数值字段）；数值比较只对 long、double 索引走检索，其余用 `cast(...)`。SQL 语句后面不能接 SPL，这类筛选会跳过并在面板上提示 |
+| Live tail | 数据源打开「Live tail」后，Explore 的 Live 按钮会持续追加新写入的日志。插件用 SLS 消费接口按分片从当前位置读取（不走索引，没有索引延迟，不重复），每秒一次，过滤由 SLS 用 SPL 在服务端完成：检索中的 `字段: 值`（按 SLS 分词匹配、不区分大小写，支持 `*` 通配）、数值比较与 `in` 区间、`and` / `or` / `not` 会转成 SPL，`\|` 后的 SPL 原样保留；全文关键词和 SQL 不支持。同一条查询的多个观看者共用一路读取 |
 | 日志上下文 | 日志行菜单中的「Show context」：由 SLS 从同一来源读取前后的日志（GetContextLogs），不受当前查询条件限制 |
 | 级别 | 「Logs → Level field」（默认 `level`）用于级别着色和日志量。级别在展开的 JSON 里时填展开后的名字（如 `content_level`），日志量的 SQL 会自动换成 SLS 中的索引名（`content.level`） |
-| 字段补全与提示 | 查询编辑器按字段目录补全：显示 Grafana 中的字段名、插入 SLS 字段名，并标出能否检索、能否用于 SQL。检索没有索引的字段、在 SLS 语句里写 Grafana 字段名、SQL 用到没有统计的字段时，编辑器会给出提示 |
+| 字段补全与提示 | 查询编辑器按字段目录补全：显示 Grafana 中的字段名、插入 SLS 字段名，并标出能否检索、能否用于 SQL。检索里可以写改名后的字段（补全也插入改名后的名字）；检索没有索引的字段、写只存在于 Grafana 的字段、SQL 用到没有统计的字段时，编辑器会给出提示 |
 | 字段浏览 | 查询编辑器的「Fields」按钮列出 logstore 的全部字段：类型、能否检索、能否用于 SQL、来自哪条规则；修改索引后可刷新 |
 
 ![日志详情：嵌套对象格式化显示，并展开成 http_method、http_client_ip 等字段](./src/img/screenshots/explore-details.png)
@@ -163,7 +165,7 @@ datasources:
 | 规则 | 示例 | 说明 |
 |---|---|---|
 | `time` | `__time__` + `__time_ns_part__` → `timestamp` | 由秒和可选的纳秒字段合成时间。目标是时间字段时成为日志时间；采集端没有纳秒字段时纳秒按 0 处理 |
-| `rename` | `__tag__:__hostname__` → `host_name` | 改名。筛选与补全会自动换回 SLS 原名 |
+| `rename` | `__tag__:__hostname__` → `host_name` | 改名。查询、筛选与补全都可以用新名字，发给 SLS 前换回原名 |
 | `extract` | `log_file_path` 按 `/logs/(.+)\.log` 取 `$1` → `service_name` | 正则提取，支持命名分组 `${name}` |
 | `drop` | `__topic__` | 隐藏字段 |
 | `default` | `deployment_environment` = `prod` | 字段缺失或为空时的取值 |
@@ -172,7 +174,7 @@ datasources:
 
 ![字段规则编辑器](./src/img/screenshots/config-rules.png)
 
-没有配置规则时使用默认规则：用 `__time__` 和 `__time_ns_part__` 合成 `timestamp`，隐藏这两个字段，再用 `json` 展开所有嵌套对象。配置页的「Add OpenTelemetry renames」会追加 `host_name`、`host_ip`、`log_file_path` 三条改名规则（OpenTelemetry 语义名，点号换成下划线，与 Loki 存储 OpenTelemetry 属性的方式一致；Grafana 的日志高亮只把字母、数字、下划线认作字段名）。`rename` 改名的字段和 `json` 展开的字段可以筛选，其他规则产生的字段只存在于 Grafana，不能用于筛选。`__tag__:__pack_id__` 与 `__pack_meta__` 是日志上下文需要的字段，不能改名或隐藏；无效的规则会被跳过，并在「Save & test」中列出。
+没有配置规则时使用默认规则：用 `__time__` 和 `__time_ns_part__` 合成 `timestamp`，隐藏这两个字段，再用 `json` 展开所有嵌套对象。配置页的「Add OpenTelemetry renames」会追加 `host_name`、`host_ip`、`log_file_path` 三条改名规则（OpenTelemetry 语义名，点号换成下划线，与 Loki 存储 OpenTelemetry 属性的方式一致；Grafana 的日志高亮只把字母、数字、下划线认作字段名）。查询的检索部分（第一个 `|` 之前）可以直接写改名后的字段，如 `host_name: web-1`，发给 SLS 前换成 `__tag__:__hostname__: web-1`；`|` 之后的 SQL 与 SPL 仍写 SLS 原名。改名后的名字与另一个 SLS 字段同名时（把 `lane` 改成 `req_lane`、再把 `__tag__:_namespace_` 改成 `lane`），按改名后的意思理解。`rename` 改名的字段和 `json` 展开的字段可以筛选，其他规则产生的字段只存在于 Grafana，不能用于筛选。`__tag__:__pack_id__` 与 `__pack_meta__` 是日志上下文需要的字段，不能改名或隐藏；无效的规则会被跳过，并在「Save & test」中列出。
 
 用配置文件创建数据源时：
 

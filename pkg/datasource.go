@@ -155,6 +155,8 @@ func (ds *datasource) runQuery(ctx context.Context, q backend.DataQuery, fromAle
 	if err != nil {
 		return errorResponse(err)
 	}
+	// Before the ad hoc filters, which are already written with SLS names.
+	query = searchRenamed(query, &ds.cfg.view)
 	var skipped []string
 	if len(m.AdhocFilters) > 0 {
 		cat, err := ds.catalog(ctx, logstore)
@@ -217,7 +219,14 @@ func (ds *datasource) describeFilters(ctx context.Context, logstore string, fram
 			out[f.Name] = nil
 			continue
 		}
-		out[f.Name] = &filterDescriptor{Key: t.name, Expr: t.expr, Search: t.indexed && t.name != ""}
+		d := &filterDescriptor{Key: t.name, Expr: t.expr, Search: t.indexed && t.name != ""}
+		// A renamed field is written under the name shown (service: "api"); searchRenamed turns it
+		// back into the SLS name. Writing the SLS name could clash with another field shown under
+		// that name (lane renamed to req_lane while __tag__:_namespace_ is shown as lane).
+		if d.Key != "" && ds.cfg.view.slsNames[f.Name] == d.Key {
+			d.Key = f.Name
+		}
+		out[f.Name] = d
 	}
 	if frame.Meta == nil {
 		frame.Meta = &data.FrameMeta{}

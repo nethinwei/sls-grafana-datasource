@@ -6,6 +6,7 @@
   "metrics": true,
   "backend": true,
   "logs": true,
+  "streaming": true,
   "alerting": true,
   "executable": "gpx_sls-datasource",
   "info": {

@@ -42,14 +42,14 @@ func (ds *datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthReq
 
 	_, storeErr := call(ctx, func() (*sls.LogStore, error) { return ds.client.GetLogStore(ds.cfg.Project, ds.cfg.LogStore) })
 	if storeErr == nil {
-		return ok(ds.cfg), nil
+		return ds.withLiveTailCheck(ctx, ok(ds.cfg)), nil
 	}
 	now := time.Now()
 	_, logsErr := ds.getLogs(ctx, ds.cfg.LogStore, &sls.GetLogRequest{From: now.Add(-time.Minute).Unix(), To: now.Unix(), Query: "*", Lines: 1})
 	if logsErr == nil {
 		res := ok(ds.cfg)
 		res.Message += " (log:GetLogStore is not granted; queries work.)"
-		return res, nil
+		return ds.withLiveTailCheck(ctx, res), nil
 	}
 	if unreachable(logsErr) {
 		return healthError(fmt.Sprintf("Cannot reach the SLS endpoint %s: check the URL (region, -intranet only inside Alibaba Cloud) and the network.",
@@ -57,6 +57,39 @@ func (ds *datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthReq
 	}
 	return healthError(fmt.Sprintf("Cannot read logstore %q in project %q. The AccessKey needs log:GetLogStoreLogs on it (log:GetLogStore is optional).",
 		ds.cfg.LogStore, ds.cfg.Project), errors.Join(storeErr, logsErr)), nil
+}
+
+// withLiveTailCheck, when live tail is enabled, reads the end of the default logstore's first shard
+// the way live tail does, and reports in the message whether it works: queries work either way.
+func (ds *datasource) withLiveTailCheck(ctx context.Context, res *backend.CheckHealthResult) *backend.CheckHealthResult {
+	if !ds.cfg.LiveTail {
+		return res
+	}
+	err := func() error {
+		shards, err := call(ctx, func() ([]*sls.Shard, error) { return ds.client.ListShards(ds.cfg.Project, ds.cfg.LogStore) })
+		if err != nil || len(shards) == 0 {
+			return err
+		}
+		cursor, err := call(ctx, func() (string, error) {
+			return ds.client.GetCursor(ds.cfg.Project, ds.cfg.LogStore, shards[0].ShardID, "end")
+		})
+		if err != nil {
+			return err
+		}
+		_, err = call(ctx, func() (int, error) {
+			_, _, err := ds.client.PullLogsWithQuery(&sls.PullLogRequest{Project: ds.cfg.Project, Logstore: ds.cfg.LogStore,
+				ShardID: shards[0].ShardID, Cursor: cursor, LogGroupMaxCount: 1})
+			return 0, err
+		})
+		return err
+	}()
+	if err != nil {
+		_, _, msg := classifyError(err)
+		res.Message += " Live tail cannot read the logstore: " + msg + liveTailPermissionHint(err)
+		return res
+	}
+	res.Message += " Live tail works."
+	return res
 }
 
 func ok(cfg *settings) *backend.CheckHealthResult {
